@@ -6,6 +6,13 @@ import Darwin
 enum TailingDiscovery {
     static let savedAddressKey = "zeehoLastDiscoveredAddress"
 
+    static func whmHotspotAddress(for localIP: String) -> String? {
+        let gateway = "192.168.49.1"
+        guard let ip = number(localIP), let firstHost = number(gateway),
+              ip > firstHost, ip < (firstHost | 0xff) else { return nil }
+        return gateway
+    }
+
     static func candidates(localIP: String, netmask: String, previousIP: String?) -> [String] {
         guard let ip = number(localIP), let mask = number(netmask), mask > 0,
               mask != UInt32.max else { return [] }

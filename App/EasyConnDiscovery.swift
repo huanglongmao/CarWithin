@@ -3,16 +3,20 @@ import Darwin
 
 /// New profiles only. Existing CFMOTO presets retain their fixed 10930 startup behavior.
 final class EasyConnDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    struct Endpoint { let address: String; let port: UInt16; let package: String }
+    struct Endpoint { let address: String; let port: UInt16; let package: String? }
     private let browser = NetServiceBrowser()
     private var services: [NetService] = []
     private var result: Endpoint?
     private let completed = DispatchSemaphore(value: 0)
     private let expected: String?
-    init(expected: String?) { self.expected = expected }
-    static func find(expected: String?, timeout: Double = 4) -> Endpoint? {
+    private let requiresPackage: Bool
+    init(expected: String?, requiresPackage: Bool) {
+        self.expected = expected
+        self.requiresPackage = requiresPackage
+    }
+    static func find(expected: String?, requiresPackage: Bool = true, timeout: Double = 4) -> Endpoint? {
         precondition(!Thread.isMainThread)
-        let search = EasyConnDiscovery(expected: expected)
+        let search = EasyConnDiscovery(expected: expected, requiresPackage: requiresPackage)
         DispatchQueue.main.async { search.browser.delegate = search; search.browser.searchForServices(ofType: "_EasyConn._tcp.", inDomain: "local.") }
         _ = search.completed.wait(timeout: .now() + timeout)
         var endpoint: Endpoint?
@@ -29,7 +33,8 @@ final class EasyConnDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard result == nil, (1...65535).contains(sender.port) else { return }
         let txt = sender.txtRecordData().map(NetService.dictionary(fromTXTRecord:)) ?? [:]
-        guard let data = txt["packagename"], let package = String(data: data, encoding: .utf8), !package.isEmpty else { return }
+        let package = txt["packagename"].flatMap { String(data: $0, encoding: .utf8) }
+        guard !requiresPackage || package?.isEmpty == false else { return }
         for data in sender.addresses ?? [] {
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             let ip: String? = data.withUnsafeBytes { raw in

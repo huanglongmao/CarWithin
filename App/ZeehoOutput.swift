@@ -22,6 +22,7 @@ final class ZeehoOutput {
                bitrateOverride: Int? = nil, encodeProfile: ZeehoEncodeProfile = .baseline,
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
+               onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -36,7 +37,7 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+                           onState: onState, onTouch: onTouch, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
@@ -105,15 +106,18 @@ final class ZeehoOutput {
         private var loggedSource = false
         private var lastReply: Double?
         private var sentPicture = false
+        private let dashboard: String
         private var status = ""
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, profile: TailingDisplayProfile,
              frameRate: ZeehoFrameRate,
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
-             phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+             phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
+             onTouch: ((WHMTouchInput.Update) -> Void)?, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
+            self.dashboard = profile.dashboardName
             self.frameRate = frameRate
             self.sourceSize = sourceSize
             self.bitrate = bitrate
@@ -122,7 +126,7 @@ final class ZeehoOutput {
             self.encodeProfileName = encodeProfileName
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
-                profile: profile, phone: phone, log: onLog)
+                profile: profile, phone: phone, sourceSize: sourceSize, onTouch: onTouch, log: onLog)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -146,7 +150,7 @@ final class ZeehoOutput {
         }
 
         func start() {
-            report(CWL("正在连接极核仪表…"))
+            report(CWL("正在连接{1}仪表…", [dashboard]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 do {
                     let size = try connection.start()
@@ -162,7 +166,7 @@ final class ZeehoOutput {
                         try runRelay(size: size)
                     }
                     if active {
-                        onLog("极核使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
+                        onLog("\(dashboard)使用兼容转码，CarPlay 源画面 \(sourceSize)，仪表输出 \(size)")
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         while active {
@@ -201,8 +205,8 @@ final class ZeehoOutput {
                     }
                 } catch {
                     if active {
-                        onLog(CWL("极核输出失败：{1}", [String(describing: error.localizedDescription)]))
-                        report(CWL("极核连接失败：{1}", [String(describing: error.localizedDescription)]))
+                        onLog(CWL("{1}输出失败：{2}", [dashboard, error.localizedDescription]))
+                        report(CWL("{1}连接失败：{2}", [dashboard, error.localizedDescription]))
                     }
                 }
                 connection.close()
@@ -385,7 +389,7 @@ final class ZeehoOutput {
                     loggedSource = true
                     let source = InstrumentFrameSize(width: CVPixelBufferGetWidth(image),
                                                      height: CVPixelBufferGetHeight(image))
-                    onLog("极核源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
+                    onLog("\(dashboard)源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
                 }
                 if encoder == nil {
                     guard now - lastCodecFailure >= 0.5 else { return nil }
@@ -430,10 +434,10 @@ final class ZeehoOutput {
             if !sentPicture {
                 sentPicture = true
                 if isRelaying {
-                    onLog("极核首帧已发送 · \(size) · H.264 直传 · 源目标 \(frameRate.rawValue) FPS · 码率由 CarPlay 决定")
+                    onLog("\(dashboard)首帧已发送 · \(size) · H.264 直传 · 源目标 \(frameRate.rawValue) FPS · 码率由 CarPlay 决定")
                 } else {
                     let actual = String(format: "%.1f", Double(bitrate) / 1_000_000)
-                    onLog("极核首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
+                    onLog("\(dashboard)首帧已发送 · \(size) · 兼容转码 · 目标 \(frameRate.rawValue) FPS · 码率 \(actual) Mbit/s")
                 }
             }
             if let started = lastReply {
@@ -441,8 +445,8 @@ final class ZeehoOutput {
                 let duration = now - started
                 if duration >= 5 {
                     let rate = Double(counter) / duration
-                    onLog(String(format: "极核实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
-                                 rate, frameRate.rawValue, duration, counter))
+                    onLog(String(format: "%@实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
+                                 dashboard, rate, frameRate.rawValue, duration, counter))
                     if isRelaying {
                         relayCondition.lock()
                         let inputs = relayInputFrames
@@ -466,7 +470,7 @@ final class ZeehoOutput {
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
             let now = ProcessInfo.processInfo.systemUptime
-            if now - lastCodecFailure > 4 { onLog(CWL("极核{1}恢复：{2}", [String(describing: stage), String(describing: error.localizedDescription)])) }
+            if now - lastCodecFailure > 4 { onLog(CWL("{1}{2}恢复：{3}", [dashboard, stage, error.localizedDescription])) }
             lastCodecFailure = now
         }
 
@@ -480,7 +484,7 @@ final class ZeehoOutput {
         }
 
         private func fail(_ error: Error) {
-            let message = CWL("极核输出失败：{1}", [String(describing: error.localizedDescription)])
+            let message = CWL("{1}输出失败：{2}", [dashboard, error.localizedDescription])
             onLog(message)
             report(message)
             close()

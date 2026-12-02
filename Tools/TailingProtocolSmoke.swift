@@ -191,6 +191,11 @@ struct TailingTests {
         try tailingMediaSmoke()
         #endif
         try dimensions()
+        try whmTouches()
+        try expect(TailingDiscovery.whmHotspotAddress(for: "192.168.49.10") == "192.168.49.1", "WHM 热点回退")
+        for address in ["192.168.0.227", "192.168.49.0", "192.168.49.1", "192.168.49.255", ""] {
+            try expect(TailingDiscovery.whmHotspotAddress(for: address) == nil, "WHM 回退地址范围")
+        }
         try pxcAutoStartProbeSmoke()
         try cfmotoNegotiationSmoke()
         let stableIdentity = try TailingIdentity.generate()
@@ -203,6 +208,9 @@ struct TailingTests {
         try frames()
         try identity()
         try socketCancellation()
+        try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwz150))
+        let nwtPanel = InstrumentFrameSize(width: 1024, height: 600)
+        try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwt150), reported: nwtPanel, expected: nwtPanel)
         try simulatedInstrument(identity: stableIdentity, idleControlFrames: 11)
         try simulatedInstrument(identity: stableIdentity)
         try simulatedInstrument(identity: stableIdentity, profile: .zeeho62)
@@ -217,6 +225,32 @@ struct TailingTests {
         try rejectedInstrument()
         try cancelledHandshake()
         print("PASS: 台铃拆包/合包、长度校验、RSA2048/type1、TCP取消、模拟仪表握手/逐帧拉取/保活/重启、错误型号拒绝、协商中停止、NS150GX(25款) PXC会话")
+    }
+
+    private static func whmTouches() throws {
+        let canvas = InstrumentFrameSize(width: 816, height: 480)
+        let source = InstrumentFrameSize(width: 640, height: 480)
+        var input = WHMTouchInput()
+        func frame(_ action: UInt16, _ x: UInt16, _ y: UInt16, slot: UInt16 = 0) -> Data {
+            var data = Data()
+            for value in [action, x, y, slot] { data.appendLE(value) }
+            data.append(Data(repeating: 0, count: 10))
+            return data
+        }
+        func read(_ data: Data) -> WHMTouchInput.Update? {
+            input.read(data, canvas: canvas, source: source)
+        }
+        // Captured tap at (43, 268) on the stock 816 x 480 canvas.
+        let down = Data([2, 0, 43, 0, 12, 1, 0, 0, 48, 197, 162, 148, 15, 0, 0, 0, 0, 0])
+        let up = Data([1, 0, 43, 0, 12, 1, 0, 0, 109, 101, 62, 149, 15, 0, 0, 0, 0, 0])
+        let expected = CGPoint(x: CGFloat(43) / 815, y: CGFloat(268) / 479)
+        try expect(input.read(down, canvas: canvas, source: canvas) == .contact(expected), "实机点击位置")
+        try expect(input.read(up, canvas: canvas, source: canvas) == .release, "实机松手")
+        try expect(read(Data()) == nil && read(frame(3, 100, 200)) == nil, "忽略短包及未按下的移动")
+        try expect(read(frame(2, 0, 0)) == nil && read(frame(2, 88, 0, slot: 1)) == nil, "忽略黑边和其他触点")
+        try expect(read(frame(2, 88, 0)) == .contact(.zero), "按下位置应去掉投屏画布内的黑边")
+        try expect(read(frame(3, 815, 479)) == .contact(CGPoint(x: 1, y: 1)), "移动到边界时钳位")
+        try expect(read(frame(1, 815, 479)) == .release && read(frame(1, 0, 0)) == nil, "只释放一次")
     }
 
     private static func frames() throws {
@@ -324,7 +358,8 @@ struct TailingTests {
         let sawFrame = DispatchSemaphore(value: 0)
         let gotHeartbeat = DispatchSemaphore(value: 0)
         let idleFramesReceived = DispatchSemaphore(value: 0)
-        let isZeeho = profile.isZeeho
+        let usesH264 = profile.usesH264
+        let name = profile.isWHM ? profile.dashboardName : (profile.isZeeho ? "ZEEHO-TEST" : "TL-DASH-V2")
         let jpeg = Data([0xff, 0xd8, 1, 2, 0xff, 0xd9])
         let accessUnit = Data([0, 0, 0, 1, 0x65, 1, 2, 3])
         DispatchQueue.global().async {
@@ -348,17 +383,41 @@ struct TailingTests {
                 try primary.write(Data(head.dropFirst(5)))
                 try expect(try TailingProtocol.readControl { try primary.readExactly($0) }.identifier == 17, "主控制回显标识")
                 try primary.write(TailingProtocol.control(0x10010, identifier: 19,
-                    payload: TailingProtocol.json(["HUName": isZeeho ? "ZEEHO-TEST" : "TL-DASH-V2", "HUID": "SIMULATED-HUID"])))
+                    payload: TailingProtocol.json(["HUName": name, "HUID": "SIMULATED-HUID"])))
                 let infoReply = try TailingProtocol.readControl { try primary.readExactly($0) }
                 let info = try TailingProtocol.object(infoReply.payload)
                 try expect(infoReply.command == 0x10011 && infoReply.identifier == 19, "身份回复")
                 let signature = Data(base64Encoded: info["encryptedHUID"] as! String)!
                 try identity.verify(signature, huid: "SIMULATED-HUID")
-                if isZeeho {
+                if profile.isZeeho || profile.isWHM {
                     let speed = try TailingProtocol.json(["wifiSpeed": 0, "usbSpeed": 0])
                     try primary.write(TailingProtocol.control(0x10690, identifier: 20, payload: speed))
                     let response = try TailingProtocol.readControl { try primary.readExactly($0) }
-                    try expect(response.command == 0x10691 && response.identifier == 20, "速率通知不得中断投屏协商")
+                    try expect(response.command == 0x10691 && response.identifier == 20 && response.payload.isEmpty,
+                               "链路速率通知需回显标识并确认收到")
+                }
+                if profile.isWHM {
+                    for identifier: UInt32 in [25, 26] {
+                        try primary.write(TailingProtocol.control(0x10630, identifier: identifier))
+                        let weather = try TailingProtocol.readControl { try primary.readExactly($0) }
+                        try expect(weather.command == 0x10631 && weather.identifier == identifier && weather.payload.isEmpty,
+                                   "天气查询应逐次确认")
+                    }
+                    try primary.write(TailingProtocol.control(0x10430, identifier: 27))
+                    let gps = try TailingProtocol.readControl { try primary.readExactly($0) }
+                    let fix = try TailingProtocol.object(gps.payload)
+                    try expect(gps.command == 0x10431 && gps.identifier == 27 &&
+                               fix["status"] as? Bool == false && fix["longitude"] as? Double == 0 &&
+                               fix["latitude"] as? Double == 0, "GPS 查询应回显标识并报告无有效定位")
+                    for identifier: UInt32 in [31, 32] {
+                        let mode = try TailingProtocol.json(["night": identifier == 32])
+                        try primary.write(TailingProtocol.control(0x10200, identifier: identifier, payload: mode))
+                        let receipt = try TailingProtocol.readControl { try primary.readExactly($0) }
+                        try expect(receipt.command == 0x10201 && receipt.identifier == identifier && receipt.payload.isEmpty,
+                                   "WHM 夜间模式通知需要逐次确认")
+                    }
+                }
+                if profile.isZeeho {
                     let runningLog = try TailingProtocol.json(["log": "simulated"])
                     try primary.write(TailingProtocol.control(0x10780, identifier: 21, payload: runningLog))
                     let logResponse = try TailingProtocol.readControl { try primary.readExactly($0) }
@@ -374,7 +433,9 @@ struct TailingTests {
                                    "MotoPlay 扩展通知不得终止控制通道")
                     }
                     }
-                    let serialCheck = try TailingProtocol.json(["sn": "TEST-SERIAL"])
+                }
+                if profile.isZeeho || profile.isWHM {
+                    let serialCheck = try TailingProtocol.json(["client_set": "easy_conn", "sn": "TEST-SERIAL"])
                     try primary.write(TailingProtocol.control(0x103e0, identifier: 24, payload: serialCheck))
                     let receipt = try TailingProtocol.readControl { try primary.readExactly($0) }
                     try expect(receipt.command == 0x103e1 && receipt.identifier == 24 && receipt.payload.isEmpty,
@@ -383,22 +444,34 @@ struct TailingTests {
                 let reverse = try connect(ports.control)
                 try reverse.write(TailingProtocol.control(0x20000, identifier: 22))
                 try expect(try TailingProtocol.readControl { try reverse.readExactly($0) }.identifier == 22, "反向控制标识")
-                for _ in 0..<(isZeeho ? 6 : 5) {
+                for _ in 0..<(usesH264 ? 6 : 5) {
                     let m = try TailingProtocol.readControl { try reverse.readExactly($0) }
                     if m.command == 0x20030 {
                         let display = try TailingProtocol.object(m.payload)
                         try expect(display["width"] as? Int == 1320 && display["mode"] as? Int == 1, "手机尺寸不能误用JPEG480宽")
                     }
                     if m.command == 0x20590 {
-                        try expect(isZeeho && (try TailingProtocol.object(m.payload)["control"] as? Int == 1), "极核主动开始投屏")
+                        try expect(usesH264 && (try TailingProtocol.object(m.payload)["control"] as? Int == 1), "极核主动开始投屏")
                     }
                     try reverse.write(TailingProtocol.control(m.command == 0x205a0 ? 0x80000010 : m.command + 1, identifier: m.identifier))
                 }
-                if profile == .zeehoSEPlus {
-                    try reverse.write(TailingProtocol.control(0x103b0, identifier: 109))
+                if profile == .zeehoSEPlus || profile.isWHM {
+                    let notification = try TailingProtocol.json(["channel": "test", "client_set": "test"])
+                    try reverse.write(TailingProtocol.control(0x103b0, identifier: 109, payload: notification))
                     let receipt = try TailingProtocol.readControl { try reverse.readExactly($0) }
                     try expect(receipt.command == 0x103b1 && receipt.identifier == 109 && receipt.payload.isEmpty,
                                "反向控制通道应确认 0x103b0 并继续媒体协商")
+                }
+                if profile == .whm(.nwt150) {
+                    let vehicle = try TailingProtocol.json(["tbox": ["sn": "(null)"]])
+                    try primary.write(TailingProtocol.control(0x102b0, identifier: 40, payload: vehicle))
+                    let service = try TailingProtocol.json(["ctrlPort": 11026, "dataPort": 11025])
+                    for identifier: UInt32 in [41, 42] {
+                        try primary.write(TailingProtocol.control(0x104a0, identifier: identifier, payload: service))
+                        let receipt = try TailingProtocol.readControl { try primary.readExactly($0) }
+                        try expect(receipt.command == 0x104a1 && receipt.identifier == identifier && receipt.payload.isEmpty,
+                                   "车辆信息单向上报，OTA 服务请求逐次回显标识并空载荷确认")
+                    }
                 }
                 let aux = try connect(ports.auxiliary)
                 var config = Data()
@@ -408,7 +481,7 @@ struct TailingTests {
                 try aux.write(TailingProtocol.auxiliary(0x10, token: 57, payload: config))
                 let configured = try TailingProtocol.readAuxiliary { try aux.readExactly($0) }
                 try expect(configured.command == 0x11 && configured.token == 57 &&
-                           configured.payload.uint32LE(0) == (isZeeho ? 2 : 1) &&
+                           configured.payload.uint32LE(0) == (usesH264 ? 2 : 1) &&
                            configured.payload.uint16LE(4) == expectedSize.width &&
                            configured.payload.uint16LE(6) == expectedSize.height, "媒体配置回应")
                 // 连续心跳、启动请求，验证不会丢弃配置后的消息。
@@ -416,13 +489,13 @@ struct TailingTests {
                 try expect(try TailingProtocol.readAuxiliary { try aux.readExactly($0) }.token == 58, "媒体心跳回应")
                 try expect(try TailingProtocol.readAuxiliary { try aux.readExactly($0) }.command == 0x71, "媒体启动回应")
                 let video = try connect(ports.video)
-                for index in 0..<(isZeeho ? 2 : 1) {
+                for index in 0..<(usesH264 ? 2 : 1) {
                     try video.write(TailingProtocol.auxiliary(0x72))
-                    if isZeeho && index == 0 {
+                    if usesH264 && index == 0 {
                         try expect(try video.readExactly(8) == Data(count: 8), "首帧前只写一次零前缀")
                     }
                     let length = Int(try video.readExactly(4).uint32LE(0))
-                    try expect(try video.readExactly(length) == (isZeeho ? accessUnit : jpeg), "逐帧 TCP 载荷完整写入")
+                    try expect(try video.readExactly(length) == (usesH264 ? accessUnit : jpeg), "逐帧 TCP 载荷完整写入")
                 }
                 sawFrame.signal()
                 let heartbeat = try TailingProtocol.readControl { try reverse.readExactly($0, timeout: 4) }
@@ -443,7 +516,7 @@ struct TailingTests {
                 }
                 idleFramesReceived.signal()
                 // 保持连接，主线程关闭会话以取消下一次视频读取。
-                if isZeeho {
+                if usesH264 {
                     let stop = try TailingProtocol.readControl { try reverse.readExactly($0, timeout: 2) }
                     try expect(stop.command == 0x20590 && (try TailingProtocol.object(stop.payload)["control"] as? Int == 0),
                                "关闭连接前通知仪表停止投屏")
@@ -454,7 +527,7 @@ struct TailingTests {
         }
         let sizeForEncoder = try connection.start()
         try expect(sizeForEncoder == expectedSize, "编码端尺寸必须与媒体回应一致")
-        if isZeeho {
+        if usesH264 {
             for _ in 0..<2 {
                 try connection.waitForH264Request()
                 try connection.sendH264(accessUnit)
@@ -476,7 +549,7 @@ struct TailingTests {
         DispatchQueue.global().async {
             defer { cancelledRead.leave() }
             do {
-                if isZeeho { try connection.waitForH264Request() }
+                if usesH264 { try connection.waitForH264Request() }
                 else { try connection.sendJPEG(Data([0xff, 0xd8, 0xff, 0xd9])) }
             }
             catch { cancelled.set(true) }

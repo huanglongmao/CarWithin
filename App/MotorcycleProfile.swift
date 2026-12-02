@@ -4,11 +4,13 @@ import Foundation
 enum MotorcycleProfile: String, CaseIterable {
     case cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550
     case kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, koveInstrument, ns150la, sundiroNS125LA, ns150gx25
-    case zongshenRT150E
+    case zongshenRT150E, nwz150, nwt150
 
-    enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya }
+    enum Transport: Equatable { case easyConn, whm(WHMModel), yunmo, thinkerRide, shouqu, erya }
     var transport: Transport {
         switch self {
+        case .nwz150: return .whm(.nwz150)
+        case .nwt150: return .whm(.nwt150)
         case .koveInstrument: return .erya
         case .shouqu: return .shouqu
         case .kove625X, .moriniXCape1200: return .yunmo
@@ -16,7 +18,12 @@ enum MotorcycleProfile: String, CaseIterable {
         default: return .easyConn
         }
     }
+    var whmDisplayProfile: TailingDisplayProfile? {
+        guard case let .whm(model) = transport else { return nil }
+        return .whm(model)
+    }
     var title: String {
+        if case let .whm(model) = transport { return model.rawValue }
         let names: [Self: String] = [
             .cfmoto700MT: "春风 700MT-ADV", .cfmoto800MT: "春风 800MT", .cfmoto675SRR: "春风 675SRR",
             .benelliTRK: "贝纳利 TRK 502/702/702X", .vogeDS800X: "无极 DS800X", .zontes368E: "升仕 368E",
@@ -31,10 +38,12 @@ enum MotorcycleProfile: String, CaseIterable {
     }
     var menuTitle: String { self == .shouqu || self == .kove625X || self == .ns150gx25 ? title : title + CWL("（实验）") }
     var width: Int {
+        if let profile = whmDisplayProfile { return profile.preferredSize.width }
         switch self { case .sundiroNS125LA: return 800; case .zongshenRT150E: return 480; case .shouqu: return 960; case .kove625X, .koveInstrument: return 640; case .moriniXCape1200: return 1024
         case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150la: return 896; case .ns150gx25: return 1600; default: return 1280 }
     }
     var height: Int {
+        if let profile = whmDisplayProfile { return profile.preferredSize.height }
         switch self { case .sundiroNS125LA: return 480; case .zongshenRT150E: return 720; case .shouqu: return 416; case .kove625X, .koveInstrument: return 480; case .moriniXCape1200: return 464
         case .kove450Rally: return 640; case .kove800X: return 1024; case .ns150la: return 768; case .ns150gx25: return 700; default: return 720 }
     }
@@ -50,12 +59,15 @@ enum MotorcycleProfile: String, CaseIterable {
         switch transport {
         case .erya: return CWL("Erya · JPEG · 目标 10 FPS · 尺寸由仪表协商")
         case .shouqu: return CWL("480×208 · JPEG · 目标 5 FPS · 仪表逐帧拉取")
-        case .easyConn: return CWL("EasyConn / PXC · H.264 · 尺寸由仪表协商")
+        case .easyConn, .whm: return CWL("EasyConn / PXC · H.264 · 尺寸由仪表协商")
         case .yunmo: return CWL("Yunmo · JPEG · 目标 10 FPS · 尺寸由仪表协商")
         case .thinkerRide: return "ThinkerRide · H.264 · \(width)×\(height) · 30 FPS"
         }
     }
     var instructions: String {
+        if case let .whm(model) = transport {
+            return CWL("在 {1} 仪表的「手机互联」选择苹果，按仪表提示让 iPhone 加入仪表热点，再启动 CarPlay。默认通过局域网发现仪表，也可填写仪表 IP。声音沿用 iPhone 或蓝牙。", [model.rawValue])
+        }
         var text = self == .shouqu ? CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。") : CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
         if self == .kove625X {
             return CWL("已收到凯越 625X 实车出画反馈。先打开仪表互联页面，让 iPhone 加入仪表 Wi-Fi，再启动 CarPlay。")

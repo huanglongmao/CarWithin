@@ -172,7 +172,7 @@ final class PxcConnection: @unchecked Sendable {
             // NS150LA and NS150GX (2025) hotspots use the fixed PXC probe port without mDNS.
             if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(expected: targetIP.isEmpty ? nil : targetIP) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
-                log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
+                log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package ?? "")")
             } else {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
                 log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")

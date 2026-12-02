@@ -27,7 +27,7 @@ final class ThinkerRideBLE {
 }
 @main struct MotorcycleProtocolTests {
     static func main() throws {
-        try expect(MotorcycleProfile.allCases.count == 19, "profile list")
+        try expect(MotorcycleProfile.allCases.count == 21, "profile list")
         let honda = MotorcycleProfile.ns150la.pxcProfile
         try expect(honda.pxcVariant == .ns150la && honda.discoversEasyConn, "NS150LA uses its EasyConn variant")
         let ns150gx = MotorcycleProfile.ns150gx25.pxcProfile
@@ -44,6 +44,10 @@ final class ThinkerRideBLE {
         try expect(MotorcycleProfile.koveInstrument.menuTitle == MotorcycleProfile.koveInstrument.title + CWL("（实验）"), "Erya remains experimental")
         try expect(MotorcycleProfile.kove450Rally.byteCatBLE && !MotorcycleProfile.kove800X.byteCatBLE, "BLE dialect per model")
         try expect(MotorcycleProfile.benelliTRK.pxcProfile.discoversEasyConn, "new EasyConn discovery gated")
+        let nwz = MotorcycleProfile.nwz150
+        try expect(nwz.transport == .whm(.nwz150) && nwz.width == 816 && nwz.height == 480, "NWZ150 iOS source canvas")
+        let nwt = MotorcycleProfile.nwt150
+        try expect(nwt.whmDisplayProfile == .whm(.nwt150) && nwt.title == "NWT150", "NWT150 profile routing")
         let query = YunmoProtocol.simple(0xb0, Data([1, 0, 1]))
         try expect(query == Data([254,254,254,254,176,0,3,3,1,0,1,184]), "Yunmo query fixture")
         let data = Box(query)

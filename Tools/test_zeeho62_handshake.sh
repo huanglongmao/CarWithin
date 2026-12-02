@@ -33,6 +33,6 @@ tests=tests[:a]+fn+tests[b:];(stage/'LegacyHandshakeSmoke.swift').write_text(tes
 PY
 swiftc -swift-version 5 \
  "$root"/Sources/TDSCarKitCore/{Binary,VideoCodec,AnnexB,Localization}.swift \
- "$root"/App/Tailing*.swift "$root/App/Zeeho62MediaSize.swift" \
+ "$root"/App/Tailing*.swift "$root/App/Zeeho62MediaSize.swift" "$root/App/EasyConnDiscovery.swift" \
  "$stage/LegacyConnection.swift" "$stage/LegacyHandshakeSmoke.swift" -o "$stage/legacy-test"
 "$stage/legacy-test"

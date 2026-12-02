@@ -1,0 +1,35 @@
+# WHM（五羊本田）试装包 · NWZ150 / NWT150
+
+从本目录在安装了完整 Xcode、iPhoneOS SDK 和 Python 3 的 Mac 上执行下面的命令。
+
+```sh
+bash Tools/build_unsigned_ipa.sh
+```
+
+产物是 `build/CarWithin-WHM-unsigned.ipa`，供后续自签。脚本使用 Release 配置和真机 SDK。要单独执行车型和本地模拟仪表测试，在 Mac 上运行 `bash Tools/test_motorcycle.sh` 和 `bash Tools/test_tailing.sh`。
+
+## 首次试装
+
+1. 按自己的签名方式安装 IPA。iOS 安装签名与本机 CarPlay 使用的配件身份彼此独立。源码不附带配件身份材料。请按 [上游源码构建说明](SOURCE-BUILD.md) 使用自己有权使用的身份并确认本机 CarPlay 能出画。
+2. 在仪表「手机互联」选择苹果，iPhone 依照仪表提示加入热点。在 CarWithin 的「Wi-Fi 与网络」保存这个网络，并允许访问本地网络。
+3. 在「设置 → 当前输出 → 五本」按实车选择「NWZ150（实验）」或「NWT150（实验）」，启动 CarPlay。默认查找仪表发布的 EasyConn 服务。查找超时且手机处于台架已验证的 192.168.49.0/24 网段时，App 自动尝试 192.168.49.1:10930。也可以在「输出设置」手动填仪表 IP（本台架为 192.168.49.1，不带端口）以跳过发现。更换网络后重新核对地址。
+4. 在仪表确认是否看到 CarPlay 且画面随手机操作更新。首次测试在前台进行，声音使用 iPhone 或蓝牙。若手机已出画但仪表未出画，请保留仪表软件版本与 App 诊断日志中服务发现、TCP 回连、媒体协商、首帧各阶段的结果；分享前隐去设备标识与网络信息。
+
+## 实现与验证范围
+
+两款车使用 WHM `whm` 配置，通过 iOS PXC 会话投 H.264。两款的 CarPlay 源画面初始设为 816×480、30 FPS。仪表在 TCP 10711 的媒体配置消息 `0x10` 上报投屏宽高，手机按此值配置编码器，并在 `0x11` 回显尺寸。当前支持横向或正方形、宽高均为偶数、最大 1920×1080 的画布。宽高比不同时画面等比居中，触点按同一显示区域换算。
+
+## 新增 WHM 车型
+
+WHM 系列共用一套 `whm` 协议实现，新增车型只需登记型号，不需要复制协议代码：
+
+1. `App/TailingDisplayProfile.swift` 的 `WHMModel` 增加 case，rawValue 即仪表上显示的品牌型号名（同时用于日志和界面文案）。
+2. `App/MotorcycleProfile.swift` 增加对应 `MotorcycleProfile` case，`transport` 返回 `.whm(.新型号)`；宽高、标题、说明都由 `WHMModel` 派生，无需重复填写。
+3. 若该车型的发现方式或画布初始值与 NWZ150 不同，在 `MotorcycleProfile` 里覆盖 `width` / `height`，或在 `TailingDisplayProfile.preferredSize` 按型号分支。
+4. `Tools/MotorcycleProtocolSmoke.swift` 补一条型号断言，`bash Tools/test_motorcycle.sh` 与 `bash Tools/test_tailing.sh` 应全绿。
+
+`TailingConnection` 里的五本共用逻辑走 `profile.isWHM`，日志统一打印 `dashboard`（即型号名），因此新增车型会自动带上 `0x10630` / `0x10430` / `0x103b0` / `0x10200` / `0x103e0` / `0x10690` 全部回执与触摸反控。
+
+NWZ150 台架已有 816×480 实测。NWT150 旧日志停在媒体配置之前，实际宽高仍待实车上报。两款车收到天气查询时回 `0x10631` 空载荷确认，收到 GPS 查询时回 `0x10431` 并明确标记当前无有效定位。此版本提供协议回执；仪表上的实时天气和手机定位数据需要另行接入。
+
+NWT150 还会发送车辆信息和 OTA 服务请求。车辆信息 `0x102b0` 是单向上报。收到 OTA 服务请求时，App 在原控制连接回显请求标识并发送空载荷 `0x104a1`。复测请选择「五本 → NWT150」，在诊断里查看「已确认 OTA 服务请求 0x104a0 → 0x104a1」，然后看 TCP 10711 是否出现「媒体控制首条完整消息 0x0010」、仪表报告尺寸和首帧。

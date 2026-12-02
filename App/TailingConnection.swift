@@ -26,7 +26,31 @@ struct TailingPorts {
     static let ios = TailingPorts(control: 10922, auxiliary: 10711, video: 10710, announcement: 10930)
 }
 
-/// 台铃 JPEG 和极核 H.264 共用的 PXC 投屏会话。
+/// Single contact sent by the WHM (Wuyang-Honda) dashboard on the PXC media-control connection.
+struct WHMTouchInput {
+    enum Update: Equatable { case contact(CGPoint), release }
+    private(set) var active = false
+
+    mutating func read(_ data: Data, canvas: InstrumentFrameSize, source: InstrumentFrameSize) -> Update? {
+        guard data.count == 18, data.uint16LE(6) == 0 else { return nil }
+        let action = data.uint16LE(0)
+        if action == 1 {
+            guard active else { return nil }
+            active = false
+            return .release
+        }
+        guard action == 2 || (action == 3 && active),
+              source.width > 1, source.height > 1 else { return nil }
+        let rect = canvas.fittedRect(for: CGSize(width: source.width, height: source.height))
+        let pixel = CGPoint(x: Int(data.uint16LE(2)), y: Int(data.uint16LE(4)))
+        guard rect.width > 1, rect.height > 1, action != 2 || rect.contains(pixel) else { return nil }
+        active = true
+        return .contact(CGPoint(x: min(1, max(0, (pixel.x - rect.minX) / (rect.width - 1))),
+                                y: min(1, max(0, (pixel.y - rect.minY) / (rect.height - 1)))))
+    }
+}
+
+/// 台铃、极核和 WHM 共用的 iOS PXC 投屏会话。
 final class TailingConnection: @unchecked Sendable {
     private let localIP: String
     private var targetIP: String
@@ -49,14 +73,20 @@ final class TailingConnection: @unchecked Sendable {
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
+    private let touchSourceSize: InstrumentFrameSize
+    private let onTouch: ((WHMTouchInput.Update) -> Void)?
+    private var touchInput = WHMTouchInput()
     private var isZeeho: Bool { profile.isZeeho }
-    private var dashboard: String { profile.isZeeho ? CWL("极核") : CWL("台铃") }
+    private var dashboard: String { profile.dashboardName }
 
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
+         sourceSize: InstrumentFrameSize? = nil, onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
          log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = targetIP; self.profile = profile; self.phone = phone
         self.ports = ports; self.identityProvider = identityProvider; self.log = log
+        self.touchSourceSize = sourceSize ?? profile.preferredSize
+        self.onTouch = onTouch
     }
 
     @discardableResult
@@ -64,7 +94,19 @@ final class TailingConnection: @unchecked Sendable {
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
         var discoveredSocket: TailingSocket?
-        if targetIP.isEmpty && isZeeho {
+        var announcementPort = ports.announcement
+        if profile.isWHM && targetIP.isEmpty {
+            if let endpoint = EasyConnDiscovery.find(expected: nil, requiresPackage: false) {
+                targetIP = endpoint.address
+                announcementPort = endpoint.port
+                log("\(dashboard) EasyConn mDNS: \(targetIP):\(announcementPort)")
+            } else if let address = TailingDiscovery.whmHotspotAddress(for: localIP) {
+                targetIP = address
+                log("\(dashboard) 未发现 EasyConn 服务，尝试仪表热点地址 \(targetIP):\(announcementPort)")
+            } else {
+                throw TailingError.protocolFailure(CWL("未发现 {1}，请检查仪表苹果热点或填写仪表 IP", [dashboard]))
+            }
+        } else if targetIP.isEmpty && isZeeho {
             log("极核正在自动查找仪表 IP，本机 Wi-Fi 地址 \(localIP)")
             let discovered = try TailingDiscovery.connect(localIP: localIP, port: ports.announcement,
                 track: { [self] in try tracked($0) }, check: { [self] in try checkHealth() })
@@ -88,7 +130,7 @@ final class TailingConnection: @unchecked Sendable {
         if let discoveredSocket { announcement = discoveredSocket }
         else {
             announcement = try tracked(TailingSocket.create())
-            try announcement.connect(localIP: localIP, remoteIP: targetIP, port: ports.announcement)
+            try announcement.connect(localIP: localIP, remoteIP: targetIP, port: announcementPort)
         }
         defer { announcement.close() }
         try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
@@ -102,7 +144,7 @@ final class TailingConnection: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(20)
         condition.lock()
         defer { condition.unlock() }
-        while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (isZeeho && reverseControl == nil)) {
+        while !closed && failure == nil && (signedHUID == nil || video == nil || !mediaStarted || (profile.usesH264 && reverseControl == nil)) {
             if !condition.wait(until: deadline) { throw TailingError.timeout(CWL("媒体会话未就绪，请退出官方投屏并重新开启仪表投屏")) }
         }
         try checkLocked()
@@ -188,6 +230,7 @@ final class TailingConnection: @unchecked Sendable {
             return
         }
         closed = true
+        if touchInput.active { onTouch?(.release) }
         let sockets = resources
         let pendingTimers = timers
         let reverse = failure == nil ? reverseControl : nil
@@ -198,9 +241,9 @@ final class TailingConnection: @unchecked Sendable {
         if let reverse {
             do {
                 try sendMirrorControl(reverse, start: false, identifier: UInt32.max, timeout: 0.25)
-                log(CWL("极核已发送停止投屏通知"))
+                log(CWL("{1} 已发送停止投屏通知", [dashboard]))
             } catch {
-                log(CWL("极核停止通知发送失败：{1}", [String(describing: error.localizedDescription)]))
+                log(CWL("{1} 停止通知发送失败：{2}", [dashboard, error.localizedDescription]))
             }
         }
         sockets.forEach { $0.close() }
@@ -229,6 +272,7 @@ final class TailingConnection: @unchecked Sendable {
             while true {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 if isZeeho { log(CWL("极核 TCP{1} 已回连", [String(describing: port)])) }
+                if profile.isWHM { log("\(dashboard) TCP\(port) 已回连") }
                 if port == ports.video {
                     condition.lock()
                     if video == nil && !closed { video = socket; condition.broadcast() }
@@ -263,22 +307,48 @@ final class TailingConnection: @unchecked Sendable {
             switch request.command {
             case 0x10000, 0x20000, 0x10740, 0x10040, 0x70000000:
                 break
-            case 0x10690 where isZeeho, 0x10780 where isZeeho:
-                // 极核上报 FTP 速率和运行日志，投屏会话只确认收到。
+            case 0x10690 where isZeeho || profile.isWHM, 0x10780 where isZeeho:
+                // 两种仪表的链路速率通知都要回执；运行日志通知沿用极核配置。
                 break
-            case 0x103e0 where isZeeho:
+            case 0x10630 where profile.isWHM:
+                // Weather delivery is a separate command. This reply acknowledges the query.
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) 已确认天气查询 0x10630 → 0x10631")
+                continue
+            case 0x10430 where profile.isWHM:
+                // The SDK checks both coordinate types before it reads the validity flag.
+                payload = try TailingProtocol.json(["status": false, "longitude": 0.0, "latitude": 0.0])
+                try replyControl(socket, request, payload: payload)
+                log("\(dashboard) 已回应 GPS 查询 0x10430 → 0x10431，当前无定位")
+                continue
+            case 0x104a0 where profile == .whm(.nwt150):
+                // sendOTAFtpServiceRequest waits for the receipt before it returns.
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) 已确认 OTA 服务请求 0x104a0 → 0x104a1")
+                continue
+            case 0x103b0 where profile.isWHM:
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) 收到 0x103b0，已回复 0x103b1 接收确认")
+                continue
+            case 0x10200 where profile.isWHM:
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) 收到仪表夜间模式通知，已回复 0x10201")
+                continue
+            case 0x103e0 where isZeeho || profile.isWHM:
                 // 0x103e1 是收件确认。序列号校验结果使用独立命令。
-                log(CWL("极核收到序列号校验请求，等待仪表继续媒体协商"))
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) 收到 0x103e0，已回复 0x103e1 接收确认")
+                continue
             case 0x10010:
                 let object = try TailingProtocol.object(request.payload)
                 guard let name = object["HUName"] as? String, !name.isEmpty, name.utf8.count <= 128,
                       let huid = object["HUID"] as? String, !huid.isEmpty else {
                     throw TailingError.protocolFailure(CWL("仪表设备资料不完整"))
                 }
-                if isZeeho && name == "TL-DASH-V2" {
+                if profile.usesH264 && name == "TL-DASH-V2" {
                     throw TailingError.protocolFailure(CWL("目标报告台铃 TL-DASH-V2，请检查仪表配置"))
                 }
-                if !isZeeho && name != "TL-DASH-V2" {
+                if profile == .tailing43 && name != "TL-DASH-V2" {
                     throw TailingError.protocolFailure(CWL("目标能力不是已支持的 TL-DASH-V2"))
                 }
                 condition.lock(); let identity = self.identity; condition.unlock()
@@ -291,7 +361,7 @@ final class TailingConnection: @unchecked Sendable {
                     "package": phone.package, "versionCode": phone.versionCode, "token": 0,
                     "pubkey": try identity.publicKey().base64EncodedString(),
                     "encryptedHUID": signature.base64EncodedString(), "bluetoothName": "",
-                    "supportH264IFrame": isZeeho, "supportFunction": 128, "mirrorRequestReconnect": true
+                    "supportH264IFrame": profile.usesH264, "supportFunction": 128, "mirrorRequestReconnect": true
                 ])
                 try replyControl(socket, request, payload: payload)
                 condition.lock()
@@ -335,7 +405,7 @@ final class TailingConnection: @unchecked Sendable {
                 try sendControl(socket, command: 0x20030, identifier: 3, object: phone.display(mode: 1))
                 try socket.write(TailingProtocol.control(0x20050, identifier: 4))
                 try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
-                if isZeeho { try startZeehoMirror(socket) }
+                if profile.usesH264 { try startH264Mirror(socket) }
                 startHeartbeat(socket)
             }
         }
@@ -350,14 +420,14 @@ final class TailingConnection: @unchecked Sendable {
         try socket.write(TailingProtocol.control(command, identifier: identifier, payload: TailingProtocol.json(object)))
     }
 
-    private func startZeehoMirror(_ socket: TailingSocket) throws {
+    private func startH264Mirror(_ socket: TailingSocket) throws {
         condition.lock()
         defer { condition.unlock() }
         try checkLocked()
         guard reverseControl == nil else { return }
         try sendMirrorControl(socket, start: true, identifier: 6, timeout: 0.25)
         reverseControl = socket
-        log(CWL("极核已发送开始投屏通知"))
+        log(CWL("{1} 已发送开始投屏通知", [dashboard]))
         condition.broadcast()
     }
 
@@ -370,7 +440,7 @@ final class TailingConnection: @unchecked Sendable {
     private func startHeartbeat(_ socket: TailingSocket) {
         // iOS 成功抓包中同屏状态只在启动时发送，反向连接随后用 0x70000000 保活。
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.hanlin.ninebotpro.tailing.status"))
-        var identifier: UInt32 = isZeeho ? 7 : 6
+        var identifier: UInt32 = profile.usesH264 ? 7 : 6
         timer.schedule(deadline: .now() + 2, repeating: 2)
         timer.setEventHandler { [weak self, weak socket] in
             guard let self, let socket else { return }
@@ -389,12 +459,19 @@ final class TailingConnection: @unchecked Sendable {
     }
 
     private func auxiliary(_ socket: TailingSocket) throws {
+        var firstMessage = true
+        var loggedTouch = false
         while true {
             // 此通道可能长时间空闲，停止通过 shutdown 唤醒。
             var readingHeader = true
             let request = try TailingProtocol.readAuxiliary { count in
                 defer { readingHeader = false }
                 return try socket.readExactly(count, waitForFirstByte: readingHeader)
+            }
+            if firstMessage && profile.isWHM {
+                log(String(format: "\(dashboard) 媒体控制首条完整消息 0x%04x（%d 字节）",
+                           Int(request.command), request.payload.count))
+                firstMessage = false
             }
             var payload = Data()
             let response: UInt16
@@ -426,9 +503,9 @@ final class TailingConnection: @unchecked Sendable {
                 }
                 mediaSize = size
                 condition.unlock()
-                payload = TailingProtocol.mediaConfiguration(size: size, h264: isZeeho)
+                payload = TailingProtocol.mediaConfiguration(size: size, h264: profile.usesH264)
                 response = 0x11
-                log("媒体身份回显校验通过，仪表报告 \(reported)，回应 \(isZeeho ? "H.264" : "JPEG") / \(size)")
+                log("媒体身份回显校验通过，仪表报告 \(reported)，回应 \(profile.usesH264 ? "H.264" : "JPEG") / \(size)")
             case 0x70:
                 condition.lock(); let ready = mediaSize != nil; condition.unlock()
                 guard ready else { throw TailingError.protocolFailure(CWL("仪表在配置完成前请求媒体启动")) }
@@ -441,7 +518,21 @@ final class TailingConnection: @unchecked Sendable {
             case 0x60:
                 response = 0x61; payload = try TailingProtocol.json(["supportFunction": 0])
             case 0x20:
-                // 仪表屏触摸/按键事件：当前只记录原始载荷，拿到真实帧后再决定转发方式。
+                if profile.isWHM {
+                    var firstContact = false
+                    condition.lock()
+                    if !closed, mediaStarted, let mediaSize,
+                       let update = touchInput.read(request.payload, canvas: mediaSize, source: touchSourceSize) {
+                        onTouch?(update)
+                        firstContact = !loggedTouch && touchInput.active && onTouch != nil
+                    }
+                    condition.unlock()
+                    if firstContact {
+                        loggedTouch = true
+                        log("\(dashboard) 已向 CarPlay 转发首次触摸")
+                    }
+                    continue
+                }
                 logInput("反控触摸 0x20", request.payload)
                 continue
             default:

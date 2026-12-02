@@ -106,6 +106,13 @@ struct InstrumentFrameSize: Equatable, Sendable, CustomStringConvertible {
     }
 }
 
+/// 五羊本田（Wuyang-Honda）仪表协议族。NWZ150 / NWT150 均属该系列，
+/// 共用 EasyConn / PXC 连接与 WHM 触摸帧格式。
+enum WHMModel: String, Sendable {
+    case nwz150 = "NWZ150"
+    case nwt150 = "NWT150"
+}
+
 enum TailingDisplayProfile: Equatable, Sendable {
     case tailing43
     case zeeho62
@@ -117,11 +124,23 @@ enum TailingDisplayProfile: Equatable, Sendable {
     /// 极核 AE5i Pro 6.2 寸仪表：媒体协商上报 1024×600，按 1024×600 一比一请求 CarPlay 画面。
     case zeehoAE5i
 
-    var isZeeho: Bool { self != .tailing43 }
+    case whm(WHMModel)
+
+    var isWHM: Bool {
+        if case .whm = self { return true }
+        return false
+    }
+    var isZeeho: Bool { self != .tailing43 && !isWHM }
+    var usesH264: Bool { self != .tailing43 }
+    var dashboardName: String {
+        if case let .whm(model) = self { return model.rawValue }
+        return isZeeho ? CWL("极核") : CWL("台铃")
+    }
 
     /// CarPlay starts producing frames before the instrument reports its media dimensions.
     var preferredSize: InstrumentFrameSize {
         switch self {
+        case .whm: return InstrumentFrameSize(width: 816, height: 480)
         case .tailing43: return InstrumentFrameSize(width: 480, height: 272)
         case .zeeho62, .zeehoAE2: return InstrumentFrameSize(width: 1024, height: 480)
         case .zeehoSEPlus: return InstrumentFrameSize(width: 800, height: 480)
@@ -154,7 +173,7 @@ enum TailingDisplayProfile: Equatable, Sendable {
         case .zeehoAE2:
             guard (240...1920).contains(reported.width), (240...1080).contains(reported.height) else { return nil }
             return InstrumentFrameSize(width: reported.width & ~1, height: reported.height & ~1)
-        case .zeehoSEPlus:
+        case .zeehoSEPlus, .whm:
             // Use the PXC media dimensions verbatim. Bound pixel-buffer allocations and
             // require even dimensions for the encoder's 4:2:0 chroma format.
             guard (2...1920).contains(reported.width), (2...1080).contains(reported.height),

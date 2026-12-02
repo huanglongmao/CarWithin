@@ -1,6 +1,176 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "{1}{2}恢复：{3}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} {2} recovery: {3}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1}{2}恢复：{3}"
+          }
+        }
+      }
+    },
+    "{1}输出失败：{2}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} output failed: {2}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1}输出失败：{2}"
+          }
+        }
+      }
+    },
+    "{1}连接失败：{2}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} connection failed: {2}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1}连接失败：{2}"
+          }
+        }
+      }
+    },
+    "正在连接{1}仪表…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecting to the {1} instrument…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在连接{1}仪表…"
+          }
+        }
+      }
+    },
+    "{1} 已发送开始投屏通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} sent the start projection notification"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} 已发送开始投屏通知"
+          }
+        }
+      }
+    },
+    "未发现 {1}，请检查仪表苹果热点或填写仪表 IP" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} was not found. Check the instrument Wi-Fi in iPhone mode or enter its IP address."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未发现 {1}，请检查仪表苹果热点或填写仪表 IP"
+          }
+        }
+      }
+    },
+    "在 {1} 仪表的「手机互联」选择苹果，按仪表提示让 iPhone 加入仪表热点，再启动 CarPlay。默认通过局域网发现仪表，也可填写仪表 IP。声音沿用 iPhone 或蓝牙。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select iPhone under Phone Link on the {1}, join the instrument’s Wi-Fi on your iPhone, then start CarPlay. Discovery is automatic, or you can enter the instrument IP. Audio stays on the iPhone or Bluetooth."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 {1} 仪表的「手机互联」选择苹果，按仪表提示让 iPhone 加入仪表热点，再启动 CarPlay。默认通过局域网发现仪表，也可填写仪表 IP。声音沿用 iPhone 或蓝牙。"
+          }
+        }
+      }
+    },
+    "五本" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wuyang Honda"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "五本"
+          }
+        }
+      }
+    },
+    "{1} 停止通知发送失败：{2}" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to send the {1} stop notification: {2}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} 停止通知发送失败：{2}"
+          }
+        }
+      }
+    },
+    "{1} 已发送停止投屏通知" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} stop-projection notification sent"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{1} 已发送停止投屏通知"
+          }
+        }
+      }
+    },
     "九号蓝牙自动唤醒": {
       "extractionState": "manual",
       "localizations": {

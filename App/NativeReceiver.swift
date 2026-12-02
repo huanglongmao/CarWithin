@@ -63,6 +63,7 @@ final class NativeReceiver {
     var onNinebotState: ((String) -> Void)?
     var onMotorcycleState: ((String) -> Void)?
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
+    private let whmOutput = ZeehoOutput()
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
@@ -167,20 +168,35 @@ final class NativeReceiver {
                 let state: (String) -> Void = { [weak self] in self?.onMotorcycleState?($0) }
                 let log: (String) -> Void = { [weak self] in self?.log($0) }
                 let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: "摩托车仪表解码恢复") }
-                if profile.transport == .easyConn {
+                if profile.transport == .easyConn || profile.whmDisplayProfile != nil {
                     let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                         versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                         model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                         width: configuration.width, height: configuration.height, rotation: 1)
-                    let generation = self.generation
-                    let onGiveUp: (() -> Void)? = profile == .ns150la ? { [weak self] in
-                        self?.queue.async { [weak self] in
-                            guard let self, self.generation == generation else { return }
-                            self.fail("NS150LA 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
-                        }
-                    } : nil
-                    self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe, onGiveUp: onGiveUp)
+                    if let whmProfile = profile.whmDisplayProfile {
+                        let touchGeneration = self.generation
+                        self.whmOutput.start(localAddress: configuration.address, targetAddress: address,
+                            profile: whmProfile, frameRate: .fps30,
+                            sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
+                            phone: phone, onState: state, onTouch: { [weak self] update in
+                                switch update {
+                                case .contact(let p):
+                                    self?.touches(source: "whm", [TouchPoint(id: 0, x: Double(p.x), y: Double(p.y))], generation: touchGeneration)
+                                case .release:
+                                    self?.touches(source: "whm", [], generation: touchGeneration)
+                                }
+                            }, onLog: log, requestKeyframe: keyframe)
+                    } else {
+                        let generation = self.generation
+                        let onGiveUp: (() -> Void)? = profile == .ns150la ? { [weak self] in
+                            self?.queue.async { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                self.fail("NS150LA 仪表持续连接失败超过 3 分钟，已停止 CarPlay")
+                            }
+                        } : nil
+                        self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
+                            profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe, onGiveUp: onGiveUp)
+                    }
                 } else {
                     let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                     self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
@@ -333,9 +349,9 @@ final class NativeReceiver {
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
-    func touches(source: String, _ points: [TouchPoint]) {
+    func touches(source: String, _ points: [TouchPoint], generation: UUID? = nil) {
         queue.async { [weak self] in
-            guard let self, let size = self.displaySize else { return }
+            guard let self, generation == nil || generation == self.generation, let size = self.displaySize else { return }
             let report = self.touchSlots.update(source: source, points: points)
             guard !report.isEmpty else { return }
             let contacts = report.map { entry in
@@ -419,6 +435,7 @@ final class NativeReceiver {
         zeeho62.stop()
         ninebot.stop()
         motorcycle.stop()
+        whmOutput.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()
         cfmoto62.stop()
@@ -523,7 +540,8 @@ final class NativeReceiver {
                     }
                     if configuration.ninebotAddress != nil { self.ninebot.append(data, codec: codec, keyframe: keyframe) }
                     if let profile = configuration.motorcycleProfile {
-                        if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
+                        if profile.whmDisplayProfile != nil { self.whmOutput.append(data, codec: codec, keyframe: keyframe) }
+                        else if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
                         else { self.motorcycle.append(data, codec: codec, keyframe: keyframe) }
                     }
                     if let cfmoto = configuration.cfmotoProfile {
