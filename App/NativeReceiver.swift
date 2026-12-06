@@ -188,7 +188,7 @@ final class NativeReceiver {
                             }
                         }
                         let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
-                            let navigation = WHMAppleMaps.makeSession()
+                            let navigation = WHMAppleMaps.makeSession(log: log)
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
                                 sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),

@@ -91,19 +91,19 @@ enum TailingNavigation {
 /// One dialog per EasyConn connection. All map operations and dialog updates run on the main queue.
 final class TailingNavigationSession {
     struct Place: Equatable {
+        enum Location: Equatable {
+            case coordinate(latitude: Double, longitude: Double)
+            case completion(UUID)
+        }
+
         let name: String
-        let latitude: Double
-        let longitude: Double
+        let location: Location
     }
 
-    enum MapAction: Equatable {
-        case route(Place)
-        case directions(String)
-        case nearby(String)
-    }
+    enum MapPresentation { case guidanceRequested, preview }
 
     typealias Search = (String, @escaping ([Place]?) -> Void) -> (() -> Void)
-    typealias OpenMap = (MapAction, @escaping (Bool) -> Void) -> Void
+    typealias OpenMap = (Place, @escaping () -> Bool, @escaping (MapPresentation?) -> Void) -> (() -> Void)
 
     private let search: Search
     private let openMap: OpenMap
@@ -111,11 +111,12 @@ final class TailingNavigationSession {
     private let pageSize = 3
     private var seen: [(id: String, time: TimeInterval)] = []
     private var places: [Place] = []
+    private var candidateType: TailingNavigation.Reply.Candidate = .none
     private var page = 0
     private var candidatesUntil: TimeInterval = 0
     private var pending: UUID?
     private var timeout: DispatchWorkItem?
-    private var cancelSearch: (() -> Void)?
+    private var cancelOperation: (() -> Void)?
 
     init(search: @escaping Search, openMap: @escaping OpenMap,
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -126,7 +127,7 @@ final class TailingNavigationSession {
 
     deinit {
         timeout?.cancel()
-        if let cancelSearch { DispatchQueue.main.async(execute: cancelSearch) }
+        if let cancelOperation { DispatchQueue.main.async(execute: cancelOperation) }
     }
 
     func receive(_ request: TailingNavigation.Request, valid: @escaping () -> Bool,
@@ -174,7 +175,7 @@ final class TailingNavigationSession {
         case "NAVI_START":
             clearCandidates()
             if let destination = target?.destination {
-                find(destination, request: request, valid: valid, send: send)
+                find(destination, type: .destination, request: request, valid: valid, send: send)
             } else {
                 send(.init(request, .ok, "你要去哪？", next: .destination))
             }
@@ -184,7 +185,7 @@ final class TailingNavigationSession {
                 send(.init(request, .rejected, "请说出要搜索的地点"))
                 return
             }
-            launch(.nearby(query), request: request, valid: valid, send: send)
+            find(query, type: .location, request: request, valid: valid, send: send)
         case "NAVI_DESTINATION_SELECT":
             let options = currentPage
             guard let index = target?.index, index > 0, index <= options.count else {
@@ -192,8 +193,7 @@ final class TailingNavigationSession {
                 return
             }
             let place = options[options.startIndex + index - 1]
-            clearCandidates()
-            launch(.route(place), request: request, valid: valid, send: send)
+            launch(place, deadline: 2.3, request: request, valid: valid, send: send)
         case "NAVI_CANDIDATE_PAGE":
             guard !currentPage.isEmpty, let direction = target?.direction,
                   direction == "next" || direction == "previous" else {
@@ -210,6 +210,7 @@ final class TailingNavigationSession {
             candidatesUntil = clock() + 60
             send(candidateReply(request))
         default:
+            clearCandidates()
             send(.init(request, .unavailable, "当前地图不支持这个操作"))
         }
     }
@@ -227,80 +228,93 @@ final class TailingNavigationSession {
             return .init(request, status, text ?? "请重新搜索地点")
         }
         let names = options.enumerated().map { offset, place in
-            "第\(offset + 1)个\(place.name.prefix(10))"
+            "第\(offset + 1)个\(place.name.prefix(12))"
         }.joined(separator: "，")
         return .init(request, status, text ?? names + "，去第几个？",
-                     next: .selection, candidate: .destination, count: options.count)
+                     next: .selection, candidate: candidateType, count: options.count)
     }
 
-    private func find(_ query: String, request: TailingNavigation.Request, valid: @escaping () -> Bool,
+    private func find(_ query: String, type: TailingNavigation.Reply.Candidate,
+                      request: TailingNavigation.Request, valid: @escaping () -> Bool,
                       send: @escaping (TailingNavigation.Reply) -> Void) {
         let token = UUID()
+        let latestReply = ProcessInfo.processInfo.systemUptime + 2.35
+        let retry: TailingNavigation.Reply.Next = type == .destination ? .destination : .none
         pending = token
         let finish: ([Place]?) -> Void = { [weak self] matches in
             guard let self, self.pending == token else { return }
             self.endOperation()
             guard valid() else { return }
             guard let matches else {
-                // Maps can still resolve the text after the short EasyConn reply deadline.
-                self.launch(.directions(query), request: request, valid: valid, send: send)
+                send(.init(request, .unavailable, "地图查询暂时没有结果，请再说一次地点", next: retry))
                 return
             }
-            switch matches.count {
-            case 0:
-                send(.init(request, .failed, "没有找到地点，请换一个地点", next: .destination))
-            case 1:
-                self.launch(.route(matches[0]), request: request, valid: valid, send: send)
-            default:
-                self.places = Array(matches.prefix(20))
-                self.candidatesUntil = self.clock() + 60
-                send(self.candidateReply(request))
+            guard let first = matches.first else {
+                send(.init(request, .failed, "没有找到地点，请换一个地点", next: retry))
+                return
             }
+            let remaining = latestReply - ProcessInfo.processInfo.systemUptime
+            // A late or unresolved match still has time to become a numbered choice.
+            if matches.count == 1, case .coordinate = first.location, remaining >= 0.55 {
+                self.launch(first, deadline: remaining, request: request, valid: valid, send: send)
+                return
+            }
+            self.places = matches
+            self.candidateType = type
+            self.candidatesUntil = self.clock() + 60
+            send(self.candidateReply(request))
         }
         let deadline = DispatchWorkItem { finish(nil) }
         timeout = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.45, execute: deadline)
-        cancelSearch = search(query) { matches in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: deadline)
+        cancelOperation = search(query) { matches in
             DispatchQueue.main.async { finish(matches) }
         }
     }
 
-    private func launch(_ action: MapAction, request: TailingNavigation.Request, valid: @escaping () -> Bool,
+    private func launch(_ place: Place, deadline: TimeInterval,
+                        request: TailingNavigation.Request, valid: @escaping () -> Bool,
                         send: @escaping (TailingNavigation.Reply) -> Void) {
         guard valid() else { return }
+        guard deadline > 0 else {
+            send(candidateReply(request, status: .unavailable, text: "地图响应超时，请再试一次"))
+            return
+        }
         let token = UUID()
         pending = token
-        let finish: (Bool) -> Void = { [weak self] opened in
+        let finish: (MapPresentation?) -> Void = { [weak self] presentation in
             guard let self, self.pending == token else { return }
             self.endOperation()
             guard valid() else { return }
-            if opened {
-                if case .nearby = action {
-                    send(.init(request, .ok, "已打开地图搜索，请在地图中选择"))
-                } else {
-                    send(.init(request, .ok, "已打开路线，请在地图中开始导航"))
-                }
-            } else {
-                send(.init(request, .unavailable, "无法打开地图，请在手机上打开地图"))
+            switch presentation {
+            case .guidanceRequested:
+                self.clearCandidates()
+                send(.init(request, .ok, "已请求地图开始导航"))
+            case .preview:
+                self.clearCandidates()
+                send(.init(request, .ok, "已打开路线，请在地图中开始导航"))
+            case nil:
+                send(self.candidateReply(request, status: .unavailable, text: "暂时无法开始导航，请再试一次"))
             }
         }
-        let deadline = DispatchWorkItem { finish(false) }
-        timeout = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: deadline)
-        openMap(action) { opened in DispatchQueue.main.async { finish(opened) } }
+        let timer = DispatchWorkItem { finish(nil) }
+        timeout = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline, execute: timer)
+        cancelOperation = openMap(place, valid) { presentation in DispatchQueue.main.async { finish(presentation) } }
     }
 
     private func endOperation() {
         pending = nil
         timeout?.cancel()
         timeout = nil
-        let cancel = cancelSearch
-        cancelSearch = nil
+        let cancel = cancelOperation
+        cancelOperation = nil
         cancel?()
     }
 
     private func clearCandidates() {
         places.removeAll()
+        candidateType = .none
         page = 0
         candidatesUntil = 0
     }

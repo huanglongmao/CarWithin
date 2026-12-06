@@ -461,7 +461,7 @@ final class TailingConnection: @unchecked Sendable {
                     let message = try TailingProtocol.control(TailingNavigation.resultCommand,
                         identifier: self.navigationIdentifier, payload: json)
                     try reverse.write(message, timeout: 0.25)
-                    self.log("\(self.dashboard) Bulk 导航已应答 \(reply.result.rawValue)")
+                    self.log("\(self.dashboard) Bulk 导航已应答 \(reply.result.rawValue)，后续 \(reply.next.rawValue)，候选 \(reply.count)")
                 } catch {
                     self.log("\(self.dashboard) Bulk 导航应答发送失败：\(error.localizedDescription)")
                 }
