@@ -14,10 +14,9 @@ enum WHMNavigationSmoke {
             self.searches.append(query)
             self.searchResult = result
             return {}
-        }, openMap: { place, _, result in
+        }, openMap: { place, result in
             self.opened.append(place)
             result(self.openResult)
-            return {}
         }, showCandidates: { self.displayed = $0 }, clock: { self.now })
 
         func request(_ function: String, _ id: String, _ target: [[String: Any]] = [],
@@ -29,11 +28,6 @@ enum WHMNavigationSmoke {
     }
 
     static func main() {
-        let matchingPlaces = ["香雪儿", "香雪地铁站", "香雪", "香雪公交站"].enumerated().map { index, name in
-            TailingNavigationSession.Place(name: name, location: .coordinate(latitude: Double(index), longitude: 113))
-        }
-        let ranked = TailingNavigationSession.prioritizeDestinations(matchingPlaces, query: "香雪")
-        precondition(ranked.map(\.name) == ["香雪", "香雪地铁站", "香雪公交站", "香雪儿"])
         let f = Fixture()
         f.request("VOICER_START", "wake")
         precondition(f.replies.isEmpty)
@@ -43,7 +37,7 @@ enum WHMNavigationSmoke {
         f.request("NAVI_START", "find", [["destination": "广州塔"]])
         f.request("NAVI_START", "find", [["destination": "广州塔"]])
         precondition(f.searches == ["广州塔"])
-        let places = (1...5).map { TailingNavigationSession.Place(name: "候选\($0)", location: .coordinate(latitude: Double($0), longitude: 113)) }
+        let places = (1...5).map { TailingNavigationSession.Place(name: "候选\($0)", latitude: Double($0), longitude: 113) }
         f.searchResult?(places)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         precondition(f.replies.last?.id == "find" && f.replies.last?.count == 3)
@@ -85,13 +79,13 @@ enum WHMNavigationSmoke {
 
         f.request("NAVI_START", "slow-search", [["destination": "图书馆"]])
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.5))
-        let suggestions = [TailingNavigationSession.Place(name: "图书馆", location: .completion(UUID()))]
-        f.searchResult?(suggestions)
+        let latePlaces = Array(places.prefix(2))
+        f.searchResult?(latePlaces)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         precondition(f.replies.last?.id == "slow-search" && f.replies.last?.next == .selection && f.opened.count == 2)
         f.openResult = .preview
-        f.request("NAVI_DESTINATION_SELECT", "choose-suggestion", [["index": 1]])
-        precondition(f.opened.last == suggestions[0] && f.replies.last?.tts == "已打开路线，请在地图中开始导航")
+        f.request("NAVI_DESTINATION_SELECT", "choose-late-place", [["index": 1]])
+        precondition(f.opened.last == latePlaces[0] && f.replies.last?.tts == "已打开路线，请在地图中开始导航")
 
         f.request("NAVI_START", "slow-failed", [["destination": "超时地点"]])
         let afterTimeout = f.searchResult

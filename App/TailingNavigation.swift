@@ -91,14 +91,10 @@ enum TailingNavigation {
 /// One dialog per EasyConn connection. All map operations and dialog updates run on the main queue.
 final class TailingNavigationSession {
     struct Place: Equatable {
-        enum Location: Equatable {
-            case coordinate(latitude: Double, longitude: Double)
-            case completion(UUID)
-        }
-
         let name: String
         var address: String? = nil
-        let location: Location
+        let latitude: Double
+        let longitude: Double
     }
 
     struct CandidatePage {
@@ -108,29 +104,10 @@ final class TailingNavigationSession {
         let expiresAt: TimeInterval
     }
 
-    static func prioritizeDestinations(_ places: [Place], query: String) -> [Place] {
-        let name = query.filter { !$0.isWhitespace }.lowercased()
-        let stationNames = Set([name + "站", name + "地铁站", name + "公交站"])
-        var exact: [Place] = []
-        var stations: [Place] = []
-        var other: [Place] = []
-        for place in places {
-            let title = place.name.filter { !$0.isWhitespace }.lowercased()
-            if title == name {
-                exact.append(place)
-            } else if stationNames.contains(title) {
-                stations.append(place)
-            } else {
-                other.append(place)
-            }
-        }
-        return exact + stations + other
-    }
-
     enum MapPresentation { case guidanceRequested, preview }
 
     typealias Search = (String, TailingNavigation.Reply.Candidate, @escaping ([Place]?) -> Void) -> (() -> Void)
-    typealias OpenMap = (Place, @escaping () -> Bool, @escaping (MapPresentation?) -> Void) -> (() -> Void)
+    typealias OpenMap = (Place, @escaping (MapPresentation?) -> Void) -> Void
 
     private let search: Search
     private let openMap: OpenMap
@@ -285,8 +262,8 @@ final class TailingNavigationSession {
                 return
             }
             let remaining = latestReply - ProcessInfo.processInfo.systemUptime
-            // A late or unresolved match still has time to become a numbered choice.
-            if matches.count == 1, case .coordinate = first.location, remaining >= 0.55 {
+            // A late match still has time to become a numbered choice.
+            if matches.count == 1, remaining >= 0.55 {
                 self.launch(first, deadline: remaining, request: request, valid: valid, send: send)
                 return
             }
@@ -332,7 +309,7 @@ final class TailingNavigationSession {
         let timer = DispatchWorkItem { finish(nil) }
         timeout = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + deadline, execute: timer)
-        cancelOperation = openMap(place, valid) { presentation in DispatchQueue.main.async { finish(presentation) } }
+        openMap(place) { presentation in DispatchQueue.main.async { finish(presentation) } }
     }
 
     private func endOperation() {

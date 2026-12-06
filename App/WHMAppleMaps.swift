@@ -7,7 +7,6 @@ final class WHMAppleMaps {
     private typealias Place = TailingNavigationSession.Place
     private typealias Presentation = TailingNavigationSession.MapPresentation
     private let log: (String) -> Void
-    private var completions: [UUID: MKLocalSearchCompletion] = [:]
     private lazy var location = SearchLocation()
 
     private init(log: @escaping (String) -> Void) {
@@ -23,66 +22,27 @@ final class WHMAppleMaps {
 
     private func search(_ query: String, type: TailingNavigation.Reply.Candidate,
                         reply: @escaping ([Place]?) -> Void) -> (() -> Void) {
-        completions.removeAll()
         location.refresh(requestPermission: true)
         let origin = location.recent
         let nearby = type == .location
-        log("Bulk 导航搜索范围 \(origin == nil ? "未取得手机定位" : nearby ? "当前位置附近" : "优先当前位置")")
-        let lookup = Lookup(query: query, origin: origin, nearby: nearby, log: log) { [weak self] places, suggestions in
-            guard let self else { return }
-            if let places {
-                reply(places)
-                return
-            }
-            guard let suggestions else { reply(nil); return }
-            var labels = Set<String>()
-            let choices: [Place] = suggestions.compactMap { suggestion in
-                let name = suggestion.title
-                let address = suggestion.subtitle
-                guard !name.isEmpty, labels.insert(name + "\n" + address).inserted else { return nil }
-                let id = UUID()
-                self.completions[id] = suggestion
-                return Place(name: name, address: address.isEmpty ? nil : address, location: .completion(id))
-            }
-            self.log("Bulk 导航地图候选 \(choices.count) 项")
-            reply(nearby ? choices : TailingNavigationSession.prioritizeDestinations(choices, query: query))
+        let extent: CLLocationDistance = nearby ? 30_000 : 100_000
+        let region = origin.map { MKCoordinateRegion(center: $0.coordinate, latitudinalMeters: extent, longitudinalMeters: extent) }
+        log("Bulk 导航搜索范围 \(region == nil ? "未取得手机定位" : "使用手机位置作为地图搜索中心")")
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        if let region { request.region = region }
+        let search = MKLocalSearch(request: request)
+        search.start { [log] result, error in
+            let places = result.map(Self.coordinates)
+            log("Bulk 导航坐标搜索 \(places?.count ?? 0) 项，错误 \(Self.errorCode(error))")
+            let noMatches = (error as? MKError)?.code == .placemarkNotFound
+            reply(places ?? (noMatches ? [] : nil))
         }
-        lookup.start()
-        return { lookup.stop() }
+        return { search.cancel() }
     }
 
-    private func open(_ place: Place, valid: @escaping () -> Bool,
-                      reply: @escaping (Presentation?) -> Void) -> (() -> Void) {
-        switch place.location {
-        case .coordinate(let latitude, let longitude):
-            showRoute(to: CLLocationCoordinate2D(latitude: latitude, longitude: longitude), name: place.name, reply: reply)
-            return {}
-        case .completion(let id):
-            guard let completion = completions[id] else { reply(nil); return {} }
-            let search = MKLocalSearch(request: MKLocalSearch.Request(completion: completion))
-            var active = true
-            search.start { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, active, valid() else { return }
-                    let matches = Self.coordinates(result)
-                    guard matches.count == 1, case .coordinate(let latitude, let longitude) = matches[0].location else {
-                        self.log("Bulk 导航所选地点未解析为唯一坐标 \(Self.errorCode(error))")
-                        reply(nil)
-                        return
-                    }
-                    self.showRoute(to: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
-                                   name: matches[0].name, reply: reply)
-                }
-            }
-            return {
-                active = false
-                search.cancel()
-            }
-        }
-    }
-
-    private func showRoute(to coordinate: CLLocationCoordinate2D, name: String,
-                           reply: @escaping (Presentation?) -> Void) {
+    private func open(_ place: Place, reply: @escaping (Presentation?) -> Void) {
+        let coordinate = CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude)
         if #available(iOS 18.4, *) {
             var url = URLComponents()
             url.scheme = "https"
@@ -97,22 +57,20 @@ final class WHMAppleMaps {
             return
         }
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
-        item.name = name
+        item.name = place.name
         let opened = item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
         reply(opened ? .preview : nil)
     }
 
-    private static func coordinates(_ result: MKLocalSearch.Response?) -> [Place] {
-        var coordinates = Set<String>()
-        return result?.mapItems.compactMap { item -> Place? in
+    private static func coordinates(_ result: MKLocalSearch.Response) -> [Place] {
+        return result.mapItems.compactMap { item -> Place? in
             let point = item.placemark.coordinate
-            guard CLLocationCoordinate2DIsValid(point), let name = item.name, !name.isEmpty,
-                  coordinates.insert("\(point.latitude),\(point.longitude)").inserted else { return nil }
+            guard CLLocationCoordinate2DIsValid(point), let name = item.name, !name.isEmpty else { return nil }
             let address = [item.placemark.locality, item.placemark.thoroughfare, item.placemark.subThoroughfare]
                 .compactMap { $0 }.joined()
             return Place(name: name, address: address.isEmpty || name.contains(address) ? nil : address,
-                         location: .coordinate(latitude: point.latitude, longitude: point.longitude))
-        } ?? []
+                         latitude: point.latitude, longitude: point.longitude)
+        }
     }
 
     private static func errorCode(_ error: Error?) -> String {
@@ -161,126 +119,6 @@ final class WHMAppleMaps {
         }
 
         func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { requesting = false }
-    }
-
-    private final class Lookup: NSObject, MKLocalSearchCompleterDelegate {
-        private let query: String
-        private let origin: CLLocation?
-        private let nearby: Bool
-        private let log: (String) -> Void
-        private let search: MKLocalSearch
-        private var completer: MKLocalSearchCompleter?
-        private var delayedBackup: DispatchWorkItem?
-        private var searchFinished = false
-        private var searchSucceeded = false
-        private var backupFinished = false
-        private var reply: (([Place]?, [MKLocalSearchCompletion]?) -> Void)?
-
-        init(query: String, origin: CLLocation?, nearby: Bool, log: @escaping (String) -> Void,
-             reply: @escaping ([Place]?, [MKLocalSearchCompletion]?) -> Void) {
-            self.query = query
-            self.origin = origin
-            self.nearby = nearby
-            self.log = log
-            self.reply = reply
-            let request = MKLocalSearch.Request()
-            request.naturalLanguageQuery = query
-            if let origin {
-                let extent: CLLocationDistance = nearby ? 30_000 : 100_000
-                request.region = MKCoordinateRegion(center: origin.coordinate, latitudinalMeters: extent, longitudinalMeters: extent)
-            }
-            search = MKLocalSearch(request: request)
-        }
-
-        func start() {
-            let backup = DispatchWorkItem { [weak self] in self?.startBackup() }
-            delayedBackup = backup
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75, execute: backup)
-            search.start { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, let reply = self.reply else { return }
-                    let places = self.rank(WHMAppleMaps.coordinates(result))
-                    self.searchFinished = true
-                    self.searchSucceeded = result != nil || (error as? MKError)?.code == .placemarkNotFound
-                    self.log("Bulk 导航坐标搜索 \(places.count) 项，错误 \(WHMAppleMaps.errorCode(error))")
-                    if !places.isEmpty {
-                        self.stop()
-                        reply(places, nil)
-                    } else {
-                        self.startBackup()
-                        self.completeIfEmpty()
-                    }
-                }
-            }
-        }
-
-        private func startBackup() {
-            guard reply != nil, completer == nil else { return }
-            if nearby, origin != nil {
-                // Unresolved suggestions cannot be checked against the nearby search radius.
-                backupFinished = true
-                completeIfEmpty()
-                return
-            }
-            let completer = MKLocalSearchCompleter()
-            completer.delegate = self
-            if let origin {
-                completer.region = MKCoordinateRegion(center: origin.coordinate, latitudinalMeters: 100_000, longitudinalMeters: 100_000)
-            }
-            self.completer = completer
-            completer.queryFragment = query
-        }
-
-        private func rank(_ places: [Place]) -> [Place] {
-            guard let origin else {
-                return nearby ? places : TailingNavigationSession.prioritizeDestinations(places, query: query)
-            }
-            let ranked = places.compactMap { place -> (place: Place, distance: CLLocationDistance)? in
-                guard case .coordinate(let latitude, let longitude) = place.location else { return nil }
-                let distance = origin.distance(from: CLLocation(latitude: latitude, longitude: longitude))
-                return (place, distance)
-            }
-            if nearby { return ranked.filter { $0.distance <= 20_000 }.sorted { $0.distance < $1.distance }.map(\.place) }
-            let reachable = ranked.filter { $0.distance <= 60_000 }.map(\.place)
-            let remote = ranked.filter { $0.distance > 60_000 }.map(\.place)
-            return TailingNavigationSession.prioritizeDestinations(reachable, query: query) +
-                TailingNavigationSession.prioritizeDestinations(remote, query: query)
-        }
-
-        func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-            let suggestions = completer.results
-            guard !suggestions.isEmpty else {
-                backupFinished = true
-                completeIfEmpty()
-                return
-            }
-            guard let reply else { return }
-            stop()
-            reply(nil, suggestions)
-        }
-
-        func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
-            log("Bulk 导航候选搜索错误 \(WHMAppleMaps.errorCode(error))")
-            backupFinished = true
-            completeIfEmpty()
-        }
-
-        private func completeIfEmpty() {
-            guard searchFinished, backupFinished, let reply else { return }
-            let empty: [Place]? = searchSucceeded ? [] : nil
-            stop()
-            reply(empty, nil)
-        }
-
-        func stop() {
-            reply = nil
-            delayedBackup?.cancel()
-            delayedBackup = nil
-            search.cancel()
-            completer?.delegate = nil
-            completer?.cancel()
-            completer = nil
-        }
     }
 }
 
