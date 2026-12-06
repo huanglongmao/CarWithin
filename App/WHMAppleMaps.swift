@@ -30,7 +30,7 @@ final class WHMAppleMaps {
                 let label = Self.spokenName(suggestion.title, area: suggestion.subtitle)
                 guard !label.isEmpty, labels.insert(label).inserted else { return nil }
                 let id = UUID()
-                completions[id] = suggestion
+                self.completions[id] = suggestion
                 return Place(name: label, location: .completion(id))
             }
             self.log("Bulk 导航地图候选 \(choices.count) 项")
@@ -98,7 +98,7 @@ final class WHMAppleMaps {
 
     private static func coordinates(_ result: MKLocalSearch.Response?) -> [Place] {
         var coordinates = Set<String>()
-        return result?.mapItems.compactMap { item in
+        return result?.mapItems.compactMap { item -> Place? in
             let point = item.placemark.coordinate
             guard CLLocationCoordinate2DIsValid(point), let name = item.name, !name.isEmpty,
                   coordinates.insert("\(point.latitude),\(point.longitude)").inserted else { return nil }
