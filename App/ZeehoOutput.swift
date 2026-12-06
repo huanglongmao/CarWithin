@@ -72,6 +72,7 @@ final class ZeehoOutput {
         private var cancelled = false
         private var acceptingFrames = true
         private var queued = 0
+        private var whmInputUnits: UInt32 = 0
         private var skipping = false
         private var decoded: CVPixelBuffer?
         private var decodeError: Error?
@@ -249,6 +250,7 @@ final class ZeehoOutput {
             }
             let (accepted, needsKeyframe) = lock.withLock {
                 guard !cancelled, acceptingFrames else { return (false, false) }
+                if reportsWHMFreshness { whmInputUnits &+= 1 }
                 if queued >= 6 {
                     let request = !skipping
                     skipping = true
@@ -469,7 +471,15 @@ final class ZeehoOutput {
                     let rate = Double(counter) / duration
                     let frames = String(format: "%@实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
                                         dashboard, rate, frameRate.rawValue, duration, counter)
-                    onLog(reportsWHMFreshness ? "\(frames)，源画面更新 \(freshCounter) 帧" : frames)
+                    if reportsWHMFreshness {
+                        let units = lock.withLock {
+                            defer { whmInputUnits = 0 }
+                            return whmInputUnits
+                        }
+                        onLog("\(frames)，本机 H.264 输入 \(units) 个，解码新画面 \(freshCounter) 帧")
+                    } else {
+                        onLog(frames)
+                    }
                     if isRelaying {
                         relayCondition.lock()
                         let inputs = relayInputFrames
