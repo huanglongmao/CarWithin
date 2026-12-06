@@ -9,16 +9,18 @@ final class WHMAppleMaps {
     private let log: (String) -> Void
     private lazy var location = SearchLocation()
 
-    private init(log: @escaping (String) -> Void) {
+    init(log: @escaping (String) -> Void) {
         self.log = log
     }
 
-    static func makeSession(log: @escaping (String) -> Void,
-                            showCandidates: @escaping (TailingNavigationSession.CandidatePage?) -> Void) -> TailingNavigationSession {
-        let maps = WHMAppleMaps(log: log)
-        DispatchQueue.main.async { [weak maps] in maps?.location.refresh(requestPermission: false) }
-        return TailingNavigationSession(search: maps.search, openMap: maps.open, showCandidates: showCandidates)
+    func makeSession(showCandidates: @escaping (TailingNavigationSession.CandidatePage?) -> Void) -> TailingNavigationSession {
+        TailingNavigationSession(search: search, openMap: open, showCandidates: showCandidates)
     }
+
+    // Location state is kept for one projection, including an instrument reconnect.
+    func beginLocation() { location.begin() }
+    func resumeLocation() { location.refresh(requestPermission: false) }
+    func endLocation() { location.end() }
 
     private func search(_ query: String, type: TailingNavigation.Reply.Candidate,
                         reply: @escaping ([Place]?) -> Void) -> (() -> Void) {
@@ -84,44 +86,77 @@ final class WHMAppleMaps {
     private final class SearchLocation: NSObject, CLLocationManagerDelegate {
         private let manager = CLLocationManager()
         private var latest: CLLocation?
-        private var requesting = false
+        private var projectionActive = false
+        private var updating = false
 
         override init() {
             super.init()
             manager.delegate = self
             manager.desiredAccuracy = kCLLocationAccuracyKilometer
+            manager.activityType = .automotiveNavigation
+            manager.pausesLocationUpdatesAutomatically = false
         }
 
         var recent: CLLocation? {
-            [latest, manager.location].compactMap { $0 }.first {
-                $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 10_000 &&
-                    abs($0.timestamp.timeIntervalSinceNow) <= 120 && CLLocationCoordinate2DIsValid($0.coordinate)
-            }
+            guard projectionActive, updating,
+                  manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+            else { return nil }
+            return [latest, manager.location].compactMap { $0 }.first(where: Self.isRecent)
+        }
+
+        func begin() {
+            projectionActive = true
+            refresh(requestPermission: false)
+        }
+
+        func end() {
+            projectionActive = false
+            stopUpdates()
         }
 
         func refresh(requestPermission: Bool) {
+            guard projectionActive else { return }
             switch manager.authorizationStatus {
             case .authorizedWhenInUse, .authorizedAlways:
-                guard !requesting, recent.map({ abs($0.timestamp.timeIntervalSinceNow) > 30 }) ?? true else { return }
-                requesting = true
-                manager.requestLocation()
+                guard !updating, UIApplication.shared.applicationState == .active else { return }
+                manager.allowsBackgroundLocationUpdates = true
+                manager.showsBackgroundLocationIndicator = true
+                updating = true
+                manager.startUpdatingLocation()
             case .notDetermined:
                 if requestPermission, UIApplication.shared.applicationState == .active {
                     manager.requestWhenInUseAuthorization()
                 }
             default:
-                break
+                stopUpdates()
             }
+        }
+
+        private func stopUpdates() {
+            if updating {
+                manager.stopUpdatingLocation()
+                manager.allowsBackgroundLocationUpdates = false
+                updating = false
+            }
+            latest = nil
         }
 
         func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { refresh(requestPermission: false) }
 
         func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-            latest = locations.last
-            requesting = false
+            guard updating, let valid = locations.last(where: Self.isRecent) else { return }
+            latest = valid
         }
 
-        func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { requesting = false }
+        func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+            if (error as? CLError)?.code == .denied { stopUpdates() }
+        }
+
+        private static func isRecent(_ location: CLLocation) -> Bool {
+            location.horizontalAccuracy >= 0 && location.horizontalAccuracy <= 10_000 &&
+                abs(location.timestamp.timeIntervalSinceNow) <= 120 &&
+                CLLocationCoordinate2DIsValid(location.coordinate)
+        }
     }
 }
 

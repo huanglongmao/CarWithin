@@ -66,6 +66,7 @@ final class NativeReceiver {
     private let whmOutput = ZeehoOutput()
     private var whmRecovery: WHMOutputRecovery?
     private weak var whmNavigationOverlay: WHMNavigationOverlay?
+    private var whmAppleMaps: WHMAppleMaps?
     private var lastWHMSourceKeyframe: TimeInterval?
     private var lastWHMSourceFrame: TimeInterval?
     private var lastWHMTouchProbe: TimeInterval = -.infinity
@@ -181,6 +182,9 @@ final class NativeReceiver {
                         model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                         width: configuration.width, height: configuration.height, rotation: 1)
                     if let whmProfile = profile.whmDisplayProfile {
+                        let maps = WHMAppleMaps(log: log)
+                        self.whmAppleMaps = maps
+                        DispatchQueue.main.async { maps.beginLocation() }
                         let touchGeneration = self.generation
                         let touch: (WHMTouchInput.Update) -> Void = { [weak self] update in
                             switch update {
@@ -193,7 +197,7 @@ final class NativeReceiver {
                         let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
                             let overlay = WHMNavigationOverlay(nightMode: self?.nightMode ?? false)
                             self?.whmNavigationOverlay = overlay
-                            let navigation = WHMAppleMaps.makeSession(log: log, showCandidates: overlay.show)
+                            let navigation = maps.makeSession(showCandidates: overlay.show)
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
                                 sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
@@ -473,6 +477,13 @@ final class NativeReceiver {
             self.requestKeyFrameOnQueue(reason: CWL("五本锁屏状态切换"))
         }
     }
+
+    func resumeWHMNavigationLocation() {
+        queue.async { [weak self] in
+            guard let maps = self?.whmAppleMaps else { return }
+            DispatchQueue.main.async { maps.resumeLocation() }
+        }
+    }
     func press(_ control: CarPlayControl) {
         queue.async { [weak self] in
             guard let self, let media = self.activeMedia else { self?.log(CWL("CarPlay 尚未连接，无法发送「{1}」", [String(describing: control.title)])); return }
@@ -560,6 +571,10 @@ final class NativeReceiver {
         motorcycle.stop()
         whmRecovery?.stop()
         whmRecovery = nil
+        if let maps = whmAppleMaps {
+            whmAppleMaps = nil
+            DispatchQueue.main.async { maps.endLocation() }
+        }
         whmAudioInterruptionUntil = nil
         lastWHMSourceKeyframe = nil
         lastWHMSourceFrame = nil
