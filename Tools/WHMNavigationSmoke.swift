@@ -10,7 +10,7 @@ enum WHMNavigationSmoke {
         var openResult: TailingNavigationSession.MapPresentation? = .guidanceRequested
         var replies: [TailingNavigation.Reply] = []
         var displayed: TailingNavigationSession.CandidatePage?
-        lazy var session = TailingNavigationSession(search: { query, result in
+        lazy var session = TailingNavigationSession(search: { query, _, result in
             self.searches.append(query)
             self.searchResult = result
             return {}
@@ -29,6 +29,11 @@ enum WHMNavigationSmoke {
     }
 
     static func main() {
+        let matchingPlaces = ["香雪儿", "香雪地铁站", "香雪", "香雪公交站"].enumerated().map { index, name in
+            TailingNavigationSession.Place(name: name, location: .coordinate(latitude: Double(index), longitude: 113))
+        }
+        let ranked = TailingNavigationSession.prioritizeDestinations(matchingPlaces, query: "香雪")
+        precondition(ranked.map(\.name) == ["香雪", "香雪地铁站", "香雪公交站", "香雪儿"])
         let f = Fixture()
         f.request("VOICER_START", "wake")
         precondition(f.replies.isEmpty)

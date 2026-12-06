@@ -108,9 +108,28 @@ final class TailingNavigationSession {
         let expiresAt: TimeInterval
     }
 
+    static func prioritizeDestinations(_ places: [Place], query: String) -> [Place] {
+        let name = query.filter { !$0.isWhitespace }.lowercased()
+        let stationNames = Set([name + "站", name + "地铁站", name + "公交站"])
+        var exact: [Place] = []
+        var stations: [Place] = []
+        var other: [Place] = []
+        for place in places {
+            let title = place.name.filter { !$0.isWhitespace }.lowercased()
+            if title == name {
+                exact.append(place)
+            } else if stationNames.contains(title) {
+                stations.append(place)
+            } else {
+                other.append(place)
+            }
+        }
+        return exact + stations + other
+    }
+
     enum MapPresentation { case guidanceRequested, preview }
 
-    typealias Search = (String, @escaping ([Place]?) -> Void) -> (() -> Void)
+    typealias Search = (String, TailingNavigation.Reply.Candidate, @escaping ([Place]?) -> Void) -> (() -> Void)
     typealias OpenMap = (Place, @escaping () -> Bool, @escaping (MapPresentation?) -> Void) -> (() -> Void)
 
     private let search: Search
@@ -280,7 +299,7 @@ final class TailingNavigationSession {
         let deadline = DispatchWorkItem { finish(nil) }
         timeout = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: deadline)
-        cancelOperation = search(query) { matches in
+        cancelOperation = search(query, type) { matches in
             DispatchQueue.main.async { finish(matches) }
         }
     }
