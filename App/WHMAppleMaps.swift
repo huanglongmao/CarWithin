@@ -102,7 +102,7 @@ final class WHMAppleMaps {
             let point = item.placemark.coordinate
             guard CLLocationCoordinate2DIsValid(point), let name = item.name, !name.isEmpty,
                   coordinates.insert("\(point.latitude),\(point.longitude)").inserted else { return nil }
-            let area = item.placemark.thoroughfare ?? item.placemark.sublocality ?? item.placemark.locality
+            let area = item.placemark.thoroughfare ?? item.placemark.locality
             return Place(name: spokenName(name, area: area), location: .coordinate(latitude: point.latitude, longitude: point.longitude))
         } ?? []
     }
