@@ -6216,6 +6216,23 @@
         }
       }
     },
+    "仪表已就绪，正在重新建立本机 CarPlay 视频源" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dashboard ready. Reconnecting the local CarPlay video source."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仪表已就绪，正在重新建立本机 CarPlay 视频源"
+          }
+        }
+      }
+    },
     "五本仪表正在重新握手" : {
       "extractionState" : "manual",
       "localizations" : {

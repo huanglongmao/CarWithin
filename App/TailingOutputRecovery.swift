@@ -7,10 +7,14 @@ struct WHMDashboardPeer: Equatable {
     let name: String
 }
 
-/// Owns one WHM output at a time on the receiver queue. The local CarPlay source
-/// and its background session keep running while the dashboard reboots.
+/// Serializes dashboard and local video source recovery on the receiver queue.
 final class WHMOutputRecovery {
-    typealias StartOutput = (String, WHMDashboardPeer?, @escaping (WHMDashboardPeer) -> Void,
+    struct SourceState {
+        let channelsOpen: Bool
+        let lastKeyframe: TimeInterval?
+    }
+
+    typealias StartOutput = (String, WHMDashboardPeer?, @escaping () -> Void, @escaping (WHMDashboardPeer) -> Void,
                              @escaping (TimeInterval?) -> Void) -> Void
 
     private let queue: DispatchQueue
@@ -21,6 +25,11 @@ final class WHMOutputRecovery {
     private let onWaiting: () -> Void
     private let retryInterval: TimeInterval
     private let recoveryWindow: TimeInterval
+    private let sourceState: () -> SourceState
+    private let restartSource: (String) -> Void
+    private let keyframeGrace: TimeInterval
+    private var lastSourceRestart: (address: String, at: TimeInterval)?
+    var isRecovering: Bool { expiry != nil }
     private var attempt: UUID?
     private var peer: WHMDashboardPeer?
     private var lastFrame: TimeInterval?
@@ -28,9 +37,13 @@ final class WHMOutputRecovery {
     private var expiry: DispatchWorkItem?
 
     init(queue: DispatchQueue, retryInterval: TimeInterval = 2, recoveryWindow: TimeInterval = 180,
+         keyframeGrace: TimeInterval = 3, sourceState: @escaping () -> SourceState, restartSource: @escaping (String) -> Void,
          currentAddress: @escaping () -> String?, startOutput: @escaping StartOutput,
          stopOutput: @escaping () -> Void, onWaiting: @escaping () -> Void,
          onFailure: @escaping (TimeInterval?) -> Void) {
+        self.keyframeGrace = keyframeGrace
+        self.sourceState = sourceState
+        self.restartSource = restartSource
         self.queue = queue
         self.currentAddress = currentAddress
         self.startOutput = startOutput
@@ -44,10 +57,16 @@ final class WHMOutputRecovery {
     func start(localAddress: String) {
         let id = UUID()
         attempt = id
-        startOutput(localAddress, peer, { [weak self] connectedPeer in
+        let started = ProcessInfo.processInfo.systemUptime
+        startOutput(localAddress, peer, { [weak self] in
+            self?.queue.async { [weak self] in
+                self?.checkSource(attempt: id, address: localAddress, started: started, afterGrace: false)
+            }
+        }, { [weak self] connectedPeer in
             self?.queue.async { [weak self] in
                 guard let self, self.attempt == id else { return }
                 self.peer = connectedPeer
+                self.lastSourceRestart = nil
                 self.expiry?.cancel()
                 self.expiry = nil
             }
@@ -77,6 +96,28 @@ final class WHMOutputRecovery {
         })
     }
 
+    private func checkSource(attempt id: UUID, address: String, started: TimeInterval, afterGrace: Bool) {
+        guard attempt == id, isRecovering else { return }
+        let source = sourceState()
+        if !source.channelsOpen || (afterGrace && (source.lastKeyframe ?? -.infinity) < started) {
+            recoverSource(address: address)
+        }
+        // Also cover a peer that leaves its media connection open while waiting for video.
+        queue.asyncAfter(deadline: .now() + (afterGrace ? 45 : keyframeGrace)) { [weak self] in
+            self?.checkSource(attempt: id, address: address, started: started, afterGrace: true)
+        }
+    }
+
+    // A fresh iAP2 request can take up to 45 seconds to reach local RTSP.
+    // Several 10-second dashboard handshakes may come and go during that request.
+    private func recoverSource(address: String) {
+        guard currentAddress() == address else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let lastSourceRestart, lastSourceRestart.address == address, now - lastSourceRestart.at < 45 { return }
+        lastSourceRestart = (address, now)
+        restartSource(address)
+    }
+
     private func scheduleRetry() {
         let retry = DispatchWorkItem { [weak self] in
             guard let self, self.expiry != nil else { return }
@@ -98,6 +139,7 @@ final class WHMOutputRecovery {
         expiry?.cancel()
         expiry = nil
         peer = nil
+        lastSourceRestart = nil
         lastFrame = nil
         stopOutput()
     }

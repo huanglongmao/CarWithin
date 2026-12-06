@@ -9,13 +9,21 @@ struct WHMOutputRecoverySmoke {
         let peer = WHMDashboardPeer(address: "192.168.49.1", port: 21930, name: "test-dashboard")
         var address: String?
         var starts: [(String, WHMDashboardPeer?)] = []
+        var mediaReady: (() -> Void)?
+        var sourceOpen = true
+        var sourceKeyframe: TimeInterval?
+        var sourceStarts: [String] = []
         var firstFrame: ((WHMDashboardPeer) -> Void)?
         var failed: ((TimeInterval?) -> Void)?
         var waits = 0
         var failures: [TimeInterval?] = []
         var stops = 0
         lazy var recovery = WHMOutputRecovery(queue: queue, retryInterval: 0.01, recoveryWindow: 0.5,
-            currentAddress: { self.address }, startOutput: { ip, peer, firstFrame, failed in
+            keyframeGrace: 0.04,
+            sourceState: { .init(channelsOpen: self.sourceOpen, lastKeyframe: self.sourceKeyframe) },
+            restartSource: { self.sourceStarts.append($0) },
+            currentAddress: { self.address }, startOutput: { ip, peer, ready, firstFrame, failed in
+                self.mediaReady = ready
                 self.starts.append((ip, peer))
                 self.firstFrame = firstFrame
                 self.failed = failed
@@ -33,7 +41,61 @@ struct WHMOutputRecoverySmoke {
         func start() { queue.sync { recovery.start(localAddress: "192.168.49.10") } }
     }
 
+    static func reconnectWithSource(_ f: Fixture, open: Bool) {
+        f.start()
+        f.queue.sync {
+            f.address = "192.168.49.11"
+            f.sourceOpen = open
+            f.firstFrame!(f.peer)
+            f.failed!(100)
+        }
+        f.wait { f.starts.count == 2 }
+        f.queue.sync { precondition(f.sourceStarts.isEmpty); f.mediaReady!() }
+    }
+
+    static func testLostSource() {
+        let f = Fixture()
+        reconnectWithSource(f, open: false)
+        f.wait { f.sourceStarts.count == 1 }
+        f.queue.sync {
+            precondition(f.sourceStarts == ["192.168.49.11"])
+            f.failed!(nil) // Dashboard gave up during the new local handshake.
+        }
+        f.wait { f.starts.count == 3 }
+        f.queue.sync { f.mediaReady!() }
+        Thread.sleep(forTimeInterval: 0.07)
+        f.queue.sync {
+            precondition(f.sourceStarts.count == 1)
+            f.sourceOpen = true
+            f.sourceKeyframe = ProcessInfo.processInfo.systemUptime
+            f.firstFrame!(f.peer)
+        }
+        f.wait { !f.recovery.isRecovering }
+        f.queue.sync { f.recovery.stop() }
+
+        let stalled = Fixture()
+        reconnectWithSource(stalled, open: true)
+        stalled.wait { stalled.sourceStarts.count == 1 }
+        stalled.queue.sync { stalled.recovery.stop() }
+
+        let live = Fixture()
+        reconnectWithSource(live, open: true)
+        live.queue.sync { live.sourceKeyframe = ProcessInfo.processInfo.systemUptime }
+        Thread.sleep(forTimeInterval: 0.08)
+        live.queue.sync { precondition(live.sourceStarts.isEmpty); live.firstFrame!(live.peer) }
+        live.wait { !live.recovery.isRecovering }
+        live.queue.sync { live.recovery.stop() }
+
+        let cancelled = Fixture()
+        reconnectWithSource(cancelled, open: true)
+        cancelled.queue.sync { cancelled.recovery.stop(); cancelled.mediaReady!() }
+        Thread.sleep(forTimeInterval: 0.07)
+        cancelled.queue.sync { precondition(cancelled.sourceStarts.isEmpty) }
+        print("PASS: rebuild a disconnected or silent CarPlay source only after dashboard negotiation, preserve a live source, ignore stop and late callbacks")
+    }
+
     static func main() {
+        testLostSource()
         let f = Fixture()
         f.start()
         f.queue.sync { f.firstFrame!(f.peer); f.failed!(100) }

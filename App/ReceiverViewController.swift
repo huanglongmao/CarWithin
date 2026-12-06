@@ -952,8 +952,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
         sameDevice.onFinished = { [weak self] message in
-            self?.stop()
-            self?.statusLabel.text = message
+            guard let self else { return }
+            guard let startupID = self.localStartupID, self.outputMode.motorcycleProfile?.whmDisplayProfile != nil else {
+                self.stop()
+                self.statusLabel.text = message
+                return
+            }
+            self.receiver.checkWHMRecovery { [weak self] recovering in
+                guard let self, self.localStartupID == startupID, !recovering else { return }
+                self.stop()
+                self.statusLabel.text = message
+            }
         }
         #if DEBUG
         // Clears screens recorded by automated tests with a simulated browser.
@@ -1844,8 +1853,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
+            let restartWHMSource: (String, UInt16) -> Void = { [weak self] address, port in
+                guard let self, self.running, self.localStartupID == startupID,
+                      ReceiverConfiguration.wifiIPv4Address() == address else { return }
+                var live = config
+                live.address = address
+                live.port = port
+                self.log(CWL("仪表已就绪，正在重新建立本机 CarPlay 视频源"))
+                self.sameDevice.start(configuration: live, identity: identity)
+            }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
-                recoverWHMOutput: presetAutoStartSwitch.isOn || instrumentAutoStartSwitch.isOn,
+                onWHMSourceRestart: (presetAutoStartSwitch.isOn || instrumentAutoStartSwitch.isOn) ? restartWHMSource : nil,
                 onWHMConnectionFailure: { [weak self] lastFrame in
                     guard let self, self.localStartupID == startupID else { return }
                     self.handleWHMConnectionFailure(lastFrame: lastFrame)

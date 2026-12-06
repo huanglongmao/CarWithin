@@ -89,7 +89,11 @@ final class CarPlayMediaSession {
                             }
                         } catch { self.onLog?(CWL("视频数据被拒绝：{1}", [String(describing: error)])); throw error }
                     }
-                    connection.onClose = { [weak self] in self?.video = nil; self?.onLog?(CWL("视频通道已关闭")) }
+                    connection.onClose = { [weak self, weak connection] in
+                        guard let self, let connection, self.video === connection else { return }
+                        self.video = nil
+                        self.onLog?(CWL("视频通道已关闭"))
+                    }
                     connection.start()
                     self.recoverFirstVideoUnit(on: connection, attempt: 1)
                 }
@@ -139,10 +143,16 @@ final class CarPlayMediaSession {
                 try connection.send(cipher.encrypt(RTSPResponse().encoded(for: request)))
             }
         }
-        connection.onClose = { [weak self] in self?.event = nil; self?.eventCipher = nil; self?.onLog?(CWL("事件通道已关闭")) }
+        connection.onClose = { [weak self, weak connection] in
+            guard let self, let connection, self.event === connection else { return }
+            self.event = nil
+            self.eventCipher = nil
+            self.onLog?(CWL("事件通道已关闭"))
+        }
         connection.start()
         flushNightMode()
     }
+    var hasScreenChannels: Bool { hasEventChannel && video != nil }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {

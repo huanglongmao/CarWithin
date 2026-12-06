@@ -65,6 +65,7 @@ final class NativeReceiver {
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let whmOutput = ZeehoOutput()
     private var whmRecovery: WHMOutputRecovery?
+    private var lastWHMSourceKeyframe: TimeInterval?
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
@@ -104,7 +105,8 @@ final class NativeReceiver {
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil, recoverWHMOutput: Bool = false, onWHMConnectionFailure: ((TimeInterval?) -> Void)? = nil) {
+               preferredViewer: UUID? = nil, onWHMSourceRestart: ((String, UInt16) -> Void)? = nil,
+               onWHMConnectionFailure: ((TimeInterval?) -> Void)? = nil) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
@@ -184,12 +186,12 @@ final class NativeReceiver {
                                 self?.touches(source: "whm", [], generation: touchGeneration)
                             }
                         }
-                        let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, firstFrame, failed in
+                        let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
                                 sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
                                 phone: phone, onState: state, onTouch: touch, expectedPeer: peer,
-                                onFirstFrame: firstFrame, onConnectionFailure: failed, onLog: log, requestKeyframe: keyframe)
+                                onMediaReady: ready, onFirstFrame: firstFrame, onConnectionFailure: failed, onLog: log, requestKeyframe: keyframe)
                             if peer != nil {
                                 // The source can send SPS/PPS just once, before the first projection.
                                 if let headers = self?.sessions.values.compactMap({ $0.media?.h264ParameterSets }).first {
@@ -199,8 +201,14 @@ final class NativeReceiver {
                                 keyframe()
                             }
                         }
-                        if recoverWHMOutput {
+                        if let onWHMSourceRestart {
                             let recovery = WHMOutputRecovery(queue: self.queue,
+                                sourceState: { [weak self] in
+                                    let open = self?.sessions.values.contains { $0.media?.hasScreenChannels == true } ?? false
+                                    return .init(channelsOpen: open, lastKeyframe: self?.lastWHMSourceKeyframe)
+                                }, restartSource: { [weak self] address in
+                                    self?.restartWHMSource(address: address, notify: onWHMSourceRestart)
+                                },
                                 currentAddress: ReceiverConfiguration.wifiIPv4Address,
                                 startOutput: startOutput, stopOutput: { [weak self] in self?.whmOutput.stop() },
                                 onWaiting: {
@@ -213,7 +221,7 @@ final class NativeReceiver {
                             self.whmRecovery = recovery
                             recovery.start(localAddress: configuration.address)
                         } else {
-                            startOutput(configuration.address, nil, { _ in }, { onWHMConnectionFailure?($0) })
+                            startOutput(configuration.address, nil, {}, { _ in }, { onWHMConnectionFailure?($0) })
                         }
                     } else {
                         let generation = self.generation
@@ -376,6 +384,29 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+    func checkWHMRecovery(_ completion: @escaping (Bool) -> Void) {
+        queue.async { [weak self] in
+            let recovering = self?.whmRecovery?.isRecovering == true
+            DispatchQueue.main.async { completion(recovering) }
+        }
+    }
+
+    private func restartWHMSource(address: String, notify: @escaping (String, UInt16) -> Void) {
+        guard let port = listener?.port?.rawValue else { return }
+        // Keep the dashboard transport, RTSP listener and background audio. Retire the
+        // previous local media connections before iOS connects to the same listener again.
+        for (id, state) in sessions where state.media != nil {
+            state.media?.stop()
+            state.media = nil
+            connections.removeValue(forKey: id)?.cancel()
+            sessions.removeValue(forKey: id)
+        }
+        keyframeWantedSince = nil
+        keyframeLastSent = nil
+        lastWHMSourceKeyframe = nil
+        DispatchQueue.main.async { notify(address, port) }
+    }
+
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint], generation: UUID? = nil) {
@@ -440,9 +471,9 @@ final class NativeReceiver {
             log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
             keyframeWantedSince = nil; return
         }
-        let run = generation
+        let run = generation, requestedAt = keyframeWantedSince
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
+            guard let self, self.generation == run, self.keyframeWantedSince == requestedAt else { return }
             self.sendKeyFrameRequest()
         }
     }
@@ -466,6 +497,7 @@ final class NativeReceiver {
         motorcycle.stop()
         whmRecovery?.stop()
         whmRecovery = nil
+        lastWHMSourceKeyframe = nil
         whmOutput.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()
@@ -563,7 +595,10 @@ final class NativeReceiver {
                         work: ProcessInfo.processInfo.systemUptime - diagnosticArrival) }
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
-                    if keyframe { self.keyframeArrived() }
+                    if keyframe {
+                        if self.whmRecovery != nil, codec == .h264 { self.lastWHMSourceKeyframe = ProcessInfo.processInfo.systemUptime }
+                        self.keyframeArrived()
+                    }
                     self.videoOutput.append(data, codec: codec)
                     if configuration.zeehoAddress != nil {
                         if configuration.zeehoProfile == .zeeho62 { self.zeeho62.append(data, codec: codec, keyframe: keyframe) }

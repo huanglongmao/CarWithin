@@ -23,7 +23,8 @@ final class ZeehoOutput {
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
-               expectedPeer: WHMDashboardPeer? = nil, onFirstFrame: ((WHMDashboardPeer) -> Void)? = nil,
+               expectedPeer: WHMDashboardPeer? = nil, onMediaReady: (() -> Void)? = nil,
+               onFirstFrame: ((WHMDashboardPeer) -> Void)? = nil,
                onConnectionFailure: ((TimeInterval?) -> Void)? = nil,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
@@ -44,7 +45,7 @@ final class ZeehoOutput {
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
-            next.start(onConnectionFailure: onConnectionFailure)
+            next.start(onMediaReady: onMediaReady, onConnectionFailure: onConnectionFailure)
         }
     }
 
@@ -154,12 +155,13 @@ final class ZeehoOutput {
             }
         }
 
-        func start(onConnectionFailure: ((TimeInterval?) -> Void)?) {
+        func start(onMediaReady: (() -> Void)?, onConnectionFailure: ((TimeInterval?) -> Void)?) {
             report(CWL("正在连接{1}仪表…", [dashboard]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 do {
                     let size = try connection.start()
                     guard active else { return }
+                    onMediaReady?()
                     report("仪表已连接 · \(size)，等待 CarPlay 画面…")
                     if isRelaying, sourceSize != size {
                         lock.withLock { usesRelay = false }
