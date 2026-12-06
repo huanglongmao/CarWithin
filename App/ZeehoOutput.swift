@@ -23,6 +23,7 @@ final class ZeehoOutput {
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
+               onConnectionFailure: ((TimeInterval?) -> Void)? = nil,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
         // 自动档按像素数放大码率（2048×968 是旧款 1024×480 的 4 倍，再留余量给文字边缘），
@@ -42,7 +43,7 @@ final class ZeehoOutput {
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
             next.setBMSOverlay(overlay, configuration: configuration)
-            next.start()
+            next.start(onConnectionFailure: onConnectionFailure)
         }
     }
 
@@ -106,6 +107,7 @@ final class ZeehoOutput {
         private var loggedSource = false
         private var lastReply: Double?
         private var sentPicture = false
+        private var lastDeliveredAt: TimeInterval?
         private let dashboard: String
         private var status = ""
 
@@ -149,7 +151,7 @@ final class ZeehoOutput {
             }
         }
 
-        func start() {
+        func start(onConnectionFailure: ((TimeInterval?) -> Void)?) {
             report(CWL("正在连接{1}仪表…", [dashboard]))
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 do {
@@ -207,6 +209,10 @@ final class ZeehoOutput {
                     if active {
                         onLog(CWL("{1}输出失败：{2}", [dashboard, error.localizedDescription]))
                         report(CWL("{1}连接失败：{2}", [dashboard, error.localizedDescription]))
+                        if let onConnectionFailure {
+                            let lastFrame = lastDeliveredAt
+                            DispatchQueue.main.async { onConnectionFailure(lastFrame) }
+                        }
                     }
                 }
                 connection.close()
@@ -431,6 +437,7 @@ final class ZeehoOutput {
 
         private func reportFrameSent(size: InstrumentFrameSize) {
             let now = ProcessInfo.processInfo.systemUptime
+            lastDeliveredAt = now
             if !sentPicture {
                 sentPicture = true
                 if isRelaying {

@@ -1844,7 +1844,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
-            receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
+            receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
+                onWHMConnectionFailure: { [weak self] lastFrame in
+                    guard let self, self.localStartupID == startupID else { return }
+                    self.handleWHMConnectionFailure(lastFrame: lastFrame)
+                })
             beginVehicleProjection()
             watchStartupAddress(address)
             return
@@ -2094,7 +2098,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var canAutoStartInstrument: Bool {
-        !running && !waitingForNetwork && modeControl.selectedSegmentIndex == 1 && identity != nil &&
+        !running && readyForInstrumentAutoStart
+    }
+
+    private var readyForInstrumentAutoStart: Bool {
+        !waitingForNetwork && modeControl.selectedSegmentIndex == 1 && identity != nil &&
             viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive &&
             presentedViewController == nil && navigationController?.presentedViewController == nil &&
             (openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty) &&
@@ -2175,7 +2183,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func startOnWiFiJoin(ssid: Data, localIP: String) {
-        guard presetAutoStartSwitch.isOn, canAutoStartInstrument,
+        guard presetAutoStartSwitch.isOn, readyForInstrumentAutoStart,
+              !running || outputMode.motorcycleProfile?.whmDisplayProfile != nil,
               let target = instrumentAutoStartTarget(), target.localIP == localIP, target.ssid == ssid else { return }
         // The Wi-Fi-joined automation is a new join event even when the app was suspended
         // throughout the intervening disconnect and DHCP reused the previous address.
@@ -2204,10 +2213,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func finishPresetCheck(_ target: InstrumentAutoStart.Target, generation: UUID, ssid: Data?, newJoin: Bool) {
-        guard presetAutoStartSwitch.isOn, canAutoStartInstrument, generation == instrumentAutoStart.generation,
+        guard presetAutoStartSwitch.isOn, readyForInstrumentAutoStart, generation == instrumentAutoStart.generation,
               target == instrumentAutoStartTarget(), instrumentAutoStart.matchesPreset(ssid, target: target) else { return }
-        if newJoin { instrumentAutoStart.reset() }
-        startVerifiedInstrument(target, generation: instrumentAutoStart.generation)
+        if !running {
+            if newJoin { instrumentAutoStart.reset() }
+            startVerifiedInstrument(target, generation: instrumentAutoStart.generation)
+        }
+        if newJoin, running, outputMode.motorcycleProfile?.whmDisplayProfile != nil {
+            instrumentAutoStart.recordJoin(target, at: ProcessInfo.processInfo.systemUptime)
+            log(CWL("已确认加入五本仪表热点"))
+        }
+    }
+
+    private func handleWHMConnectionFailure(lastFrame: TimeInterval?) {
+        guard running, presetAutoStartSwitch.isOn || instrumentAutoStartSwitch.isOn else { return }
+        let joined = instrumentAutoStart.takeJoinForRecovery(current: instrumentAutoStartTarget(),
+            lastFrame: lastFrame, now: ProcessInfo.processInfo.systemUptime)
+        stop()
+        log(CWL("五本仪表连接已断开，已结束旧会话"))
+        if let joined, presetAutoStartSwitch.isOn, canAutoStartInstrument {
+            instrumentAutoStart.reset()
+            startVerifiedInstrument(joined, generation: instrumentAutoStart.generation)
+        } else if lastFrame != nil {
+            // Let foreground SSID detection or an instrument reply re-arm after a working session.
+            // A startup failure without a new join stays suppressed to avoid an endless retry.
+            instrumentAutoStart.reset()
+        }
     }
 
     private func probeInstrumentAutoStart() {

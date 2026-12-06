@@ -11,9 +11,11 @@ struct InstrumentAutoStart {
 
     private(set) var generation = UUID()
     private(set) var suppressed: Target?
+    private var verifiedJoin: (target: Target, uptime: TimeInterval)?
 
     mutating func invalidate() {
         generation = UUID()
+        verifiedJoin = nil
     }
 
     mutating func reset() {
@@ -40,5 +42,18 @@ struct InstrumentAutoStart {
         guard generation == self.generation, target == current, target != suppressed else { return false }
         suppress(target)
         return true
+    }
+
+    mutating func recordJoin(_ target: Target, at uptime: TimeInterval) {
+        verifiedJoin = (target, uptime)
+    }
+
+    /// DHCP can complete before the old TCP read times out. A frame delivered after
+    /// the join proves that the output already served this event.
+    mutating func takeJoinForRecovery(current: Target?, lastFrame: TimeInterval?, now: TimeInterval) -> Target? {
+        defer { verifiedJoin = nil }
+        guard let join = verifiedJoin, join.target == current,
+              now - join.uptime <= 30, lastFrame.map({ $0 >= join.uptime }) != true else { return nil }
+        return join.target
     }
 }

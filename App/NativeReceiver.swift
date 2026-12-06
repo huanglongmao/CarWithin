@@ -103,7 +103,7 @@ final class NativeReceiver {
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil) {
+               preferredViewer: UUID? = nil, onWHMConnectionFailure: ((TimeInterval?) -> Void)? = nil) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
@@ -185,7 +185,7 @@ final class NativeReceiver {
                                 case .release:
                                     self?.touches(source: "whm", [], generation: touchGeneration)
                                 }
-                            }, onLog: log, requestKeyframe: keyframe)
+                            }, onConnectionFailure: onWHMConnectionFailure, onLog: log, requestKeyframe: keyframe)
                     } else {
                         let generation = self.generation
                         let onGiveUp: (() -> Void)? = profile == .ns150la ? { [weak self] in

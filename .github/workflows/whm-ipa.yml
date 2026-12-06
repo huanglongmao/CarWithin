@@ -1,0 +1,35 @@
+name: WHM unsigned IPA
+
+on:
+  push:
+    branches: [whm]
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'ThirdParty/**'
+      - 'Legacy62Original/**'
+      - 'Tools/**'
+      - 'TDSCarKit.xcodeproj/**'
+      - '.github/workflows/whm-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Wi-Fi rejoin
+        run: |
+          xcrun swiftc App/InstrumentAutoStart.swift Tools/InstrumentAutoStartSmoke.swift -o "$RUNNER_TEMP/rejoin-test"
+          "$RUNNER_TEMP/rejoin-test"
+      - name: Build unsigned iPhone app
+        run: bash Tools/build_unsigned_ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-WHM-unsigned
+          path: build/CarWithin-WHM-unsigned.ipa
+          if-no-files-found: error

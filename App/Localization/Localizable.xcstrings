@@ -6182,6 +6182,40 @@
         }
       }
     },
+    "已确认加入五本仪表热点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmed the connection to the WHM dashboard Wi-Fi preset."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已确认加入五本仪表热点"
+          }
+        }
+      }
+    },
+    "五本仪表连接已断开，已结束旧会话" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WHM dashboard disconnected. The previous session has ended."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "五本仪表连接已断开，已结束旧会话"
+          }
+        }
+      }
+    },
     "连接当前 Wi-Fi 预设后启动" : {
       "extractionState" : "manual",
       "localizations" : {
