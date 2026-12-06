@@ -66,6 +66,7 @@ final class NativeReceiver {
     private let whmOutput = ZeehoOutput()
     private var whmRecovery: WHMOutputRecovery?
     private var lastWHMSourceKeyframe: TimeInterval?
+    private var whmAudioInterruptionUntil: TimeInterval?
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
@@ -206,7 +207,8 @@ final class NativeReceiver {
                                 sourceState: { [weak self] in
                                     let source = self?.sessions.values.first { $0.media?.hasScreenChannels == true }
                                     return .init(channelsOpen: source != nil, lastKeyframe: self?.lastWHMSourceKeyframe,
-                                                 lastFeedback: source?.lastFeedback)
+                                                 lastFeedback: source?.lastFeedback,
+                                                 audioInterruptionUntil: self?.whmAudioInterruptionUntil)
                                 }, restartSource: { [weak self] address in
                                     self?.restartWHMSource(address: address, notify: onWHMSourceRestart)
                                 },
@@ -311,11 +313,14 @@ final class NativeReceiver {
             self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
         }
     }
-    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
+    private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?,
+                        onReady: ((UInt16) -> Void)?, publishAirPlay: Bool = true) {
         let generation = self.generation
+        let dnsServiceDefunctConnection: Int32 = -65569
+        var readyPort: UInt16?
         do {
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
-            if let airPlayIdentity {
+            if let airPlayIdentity, publishAirPlay {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
                 let txt: [String: String] = ["deviceid": configuration.deviceID,
                     "features": String(format: "0x%x,0x%x", UInt32(truncatingIfNeeded: features), UInt32(truncatingIfNeeded: features >> 32)),
@@ -330,6 +335,8 @@ final class NativeReceiver {
                 switch state {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
+                    let firstReady = readyPort == nil
+                    readyPort = actualPort
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
                     DispatchQueue.main.async { [weak self] in
@@ -342,13 +349,20 @@ final class NativeReceiver {
                             self.discoveryService?.stop(); self.discoveryService = service; service.publish()
                             self.onLog?(CWL("正在通过 {1} 发布 {2}", [String(describing: ReceiverConfiguration.discoveryType), String(describing: configuration.name)]))
                         }
-                        onReady?(actualPort)
+                        if firstReady { onReady?(actualPort) }
                     }
                 case .failed(let error):
-                    if port != nil, case .posix(.EADDRINUSE) = error {
+                    if publishAirPlay, self.whmRecovery != nil, case .dns(let code) = error,
+                       code == dnsServiceDefunctConnection {
+                        self.log(CWL("Bonjour 会话失效，正在恢复本机 CarPlay 监听端口"))
+                        candidate.cancel()
+                        self.listener = nil
+                        self.listen(configuration: configuration, identity: identity, port: readyPort ?? port,
+                                    onReady: readyPort == nil ? onReady : nil, publishAirPlay: false)
+                    } else if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                         candidate.cancel(); self.listener = nil
-                        self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
+                        self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady, publishAirPlay: publishAirPlay)
                     } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
                 default: break
                 }
@@ -378,7 +392,7 @@ final class NativeReceiver {
         } catch let error as NWError {
             if port != nil, case .posix(.EADDRINUSE) = error {
                 log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
-                listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
+                listen(configuration: configuration, identity: identity, port: nil, onReady: onReady, publishAirPlay: publishAirPlay)
             } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
         } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
     }
@@ -387,6 +401,10 @@ final class NativeReceiver {
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+    func setWHMAudioInterruption(until: TimeInterval?) {
+        queue.async { [weak self] in self?.whmAudioInterruptionUntil = until }
+    }
+
     func checkWHMRecovery(_ completion: @escaping (Bool) -> Void) {
         queue.async { [weak self] in
             let recovering = self?.whmRecovery?.isRecovering == true
@@ -500,6 +518,7 @@ final class NativeReceiver {
         motorcycle.stop()
         whmRecovery?.stop()
         whmRecovery = nil
+        whmAudioInterruptionUntil = nil
         lastWHMSourceKeyframe = nil
         whmOutput.stop()
         motorcyclePXC.stop()

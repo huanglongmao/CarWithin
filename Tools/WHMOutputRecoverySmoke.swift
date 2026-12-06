@@ -129,9 +129,23 @@ struct WHMOutputRecoverySmoke {
         print("PASS: a fast Wi-Fi rejoin with unchanged IP and still-open sockets recovers when RTSP feedback disappears")
     }
 
+    static func testAudioInterruptionGrace() {
+        let state = WHMOutputRecovery.SourceState(channelsOpen: true, lastKeyframe: nil,
+            lastFeedback: 100, audioInterruptionUntil: 120)
+        precondition(state.isResponsive(now: 115))
+        precondition(!state.isResponsive(now: 120))
+        let closed = WHMOutputRecovery.SourceState(channelsOpen: false, lastKeyframe: nil, lastFeedback: 114, audioInterruptionUntil: 120)
+        precondition(!closed.isResponsive(now: 115))
+        var resumed = state
+        resumed.lastFeedback = 119
+        precondition(resumed.isResponsive(now: 120))
+        print("PASS: a short audio interruption tolerates paused feedback with live channels, and real loss still recovers")
+    }
+
     static func main() {
         testLostSource()
         testQuickWiFiRejoin()
+        testAudioInterruptionGrace()
         let f = Fixture()
         f.start()
         f.queue.sync { f.firstFrame!(f.peer); f.failed!(100) }

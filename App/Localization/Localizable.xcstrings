@@ -6216,6 +6216,40 @@
         }
       }
     },
+    "音频播放中断，正在等待恢复" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Audio playback was interrupted. Waiting to resume."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音频播放中断，正在等待恢复"
+          }
+        }
+      }
+    },
+    "Bonjour 会话失效，正在恢复本机 CarPlay 监听端口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Bonjour session ended. Restoring the local CarPlay listener."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bonjour 会话失效，正在恢复本机 CarPlay 监听端口"
+          }
+        }
+      }
+    },
     "本机 CarPlay 会话已失效，正在恢复仪表投屏" : {
       "extractionState" : "manual",
       "localizations" : {

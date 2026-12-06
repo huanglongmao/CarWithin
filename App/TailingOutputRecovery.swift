@@ -13,9 +13,11 @@ final class WHMOutputRecovery {
         let channelsOpen: Bool
         let lastKeyframe: TimeInterval?
         var lastFeedback: TimeInterval? = nil
+        var audioInterruptionUntil: TimeInterval? = nil
 
         func isResponsive(now: TimeInterval) -> Bool {
-            channelsOpen && lastFeedback.map { now - $0 < 8 } != false
+            channelsOpen && ((audioInterruptionUntil ?? -.infinity) > now ||
+                             lastFeedback.map { now - $0 < 8 } != false)
         }
     }
 

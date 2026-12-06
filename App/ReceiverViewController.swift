@@ -914,6 +914,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
+        keepAlive.onInterruptionGrace = { [weak self] deadline in self?.receiver.setWHMAudioInterruption(until: deadline) }
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }

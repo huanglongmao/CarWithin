@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// Keeps CarWithin running after the user leaves the app or locks the phone.
 ///
@@ -24,6 +25,11 @@ final class BackgroundKeepAlive {
     private var observers: [NSObjectProtocol] = []
     private var watchdog: Timer?
     private var restarts = 0
+    private var interruptionTask: UIBackgroundTaskIdentifier = .invalid
+    private var interruptionDeadline: DispatchWorkItem?
+    private var waitingForPlayback = false
+    private let interruptionWindow: TimeInterval = 20
+    var onInterruptionGrace: ((TimeInterval?) -> Void)?
     private(set) var isRunning = false
     var onLog: ((String) -> Void)?
 
@@ -45,10 +51,16 @@ final class BackgroundKeepAlive {
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                      AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-                // Resume whether or not iOS sets shouldResume: staying silent means being suspended.
-                self?.revive(reason: CWL("音频中断结束"))
+                guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                switch type {
+                case .began:
+                    self.beginInterruptionRecovery()
+                case .ended:
+                    self.revive(reason: CWL("音频中断结束"))
+                @unknown default:
+                    break
+                }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 // Every player is invalid after a media services reset; build a new one.
@@ -74,6 +86,9 @@ final class BackgroundKeepAlive {
     func stop() {
         guard isRunning else { return }
         isRunning = false
+        finishInterruptionRecovery()
+        waitingForPlayback = false
+        onInterruptionGrace?(nil)
         Self.setHolding(false)
         watchdog?.invalidate(); watchdog = nil
         observers.forEach(NotificationCenter.default.removeObserver)
@@ -86,12 +101,43 @@ final class BackgroundKeepAlive {
 
     private func revive(reason: String) {
         guard isRunning else { return }
+        if player?.isPlaying != true { beginInterruptionRecovery() }
         restarts += 1
         let ok = play(reason: reason)
+        if ok && waitingForPlayback {
+            waitingForPlayback = false
+            finishInterruptionRecovery()
+            onInterruptionGrace?(ProcessInfo.processInfo.systemUptime + 3)
+        }
         // Log the first few and then every 10th so a flapping session cannot flood the log.
         if restarts <= 3 || restarts % 10 == 0 {
             onLog?(ok ? CWL("后台保持已恢复（{1}，第 {2} 次）", [String(describing: reason), String(describing: restarts)]) : CWL("后台保持恢复失败（{1}）", [String(describing: reason)]))
         }
+    }
+
+    private func beginInterruptionRecovery() {
+        guard isRunning, !waitingForPlayback else { return }
+        waitingForPlayback = true
+        // Give a live projection a bounded chance to survive Siri taking audio focus.
+        // Some audio routes stop the player before an interruption notification arrives.
+        onInterruptionGrace?(ProcessInfo.processInfo.systemUptime + interruptionWindow)
+        interruptionTask = UIApplication.shared.beginBackgroundTask(withName: "Resume CarPlay audio") { [weak self] in
+            self?.finishInterruptionRecovery()
+        }
+        guard interruptionTask != .invalid else { return }
+        let deadline = DispatchWorkItem { [weak self] in self?.finishInterruptionRecovery() }
+        interruptionDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + interruptionWindow, execute: deadline)
+        onLog?(CWL("音频播放中断，正在等待恢复"))
+    }
+
+    private func finishInterruptionRecovery() {
+        interruptionDeadline?.cancel()
+        interruptionDeadline = nil
+        guard interruptionTask != .invalid else { return }
+        let task = interruptionTask
+        interruptionTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
 
     private func play(reason: String?) -> Bool {
@@ -123,6 +169,10 @@ final class BackgroundKeepAlive {
             return true
         } catch {
             if reason == nil { onLog?(CWL("后台保持开启失败：{1}", [String(describing: error.localizedDescription)])) }
+            else if restarts <= 3 {
+                let failure = error as NSError
+                onLog?("后台保持恢复错误：\(failure.domain) / \(failure.code)")
+            }
             return false
         }
     }
