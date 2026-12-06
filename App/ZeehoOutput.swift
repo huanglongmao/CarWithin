@@ -83,6 +83,7 @@ final class ZeehoOutput {
         private let sourceSize: InstrumentFrameSize
         private let bitrate: Int
         private let prioritizeQuality: Bool
+        private let reportsWHMFreshness: Bool
         private let profileLevel: CFString
         private let encodeProfileName: String
         private var usesRelay: Bool
@@ -105,11 +106,11 @@ final class ZeehoOutput {
         private let navigationOverlay: WHMNavigationOverlay?
         private var fresh = false
         private let origin = ProcessInfo.processInfo.systemUptime
-        private var lastFrame = -Double.infinity
         private var lastKeyframe = -Double.infinity
         private var lastCodecFailure = -Double.infinity
         private var nextHeartbeat = 0.0
         private var counter: UInt32 = 0
+        private var freshCounter: UInt32 = 0
         private var loggedSource = false
         private var lastReply: Double?
         private var sentPicture = false
@@ -132,6 +133,7 @@ final class ZeehoOutput {
             self.sourceSize = sourceSize
             self.bitrate = bitrate
             self.prioritizeQuality = prioritizeQuality
+            self.reportsWHMFreshness = profile.isWHM
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
@@ -191,13 +193,13 @@ final class ZeehoOutput {
                             try connection.waitForH264Request()
                             nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(frameRate.rawValue)
                             guard active else { break }
-                            let result = queue.sync { () -> H264EncodedFrame? in
+                            let result = queue.sync { () -> (frame: H264EncodedFrame, fresh: Bool)? in
                                 guard active, let image = latest else { return nil }
                                 return encode(image, size: size, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                             }
                             guard let result else {
                                 // Preserve the pending pull request until an encodable frame is available.
-                                var recovered: H264EncodedFrame?
+                                var recovered: (frame: H264EncodedFrame, fresh: Bool)?
                                 for _ in 0..<20 where active && recovered == nil {
                                     Thread.sleep(forTimeInterval: 0.05)
                                     recovered = queue.sync {
@@ -206,14 +208,14 @@ final class ZeehoOutput {
                                     }
                                 }
                                 guard let recovered else { throw TailingError.timeout(CWL("等待 H.264 编码画面")) }
-                                try connection.sendH264(recovered.data)
+                                try connection.sendH264(recovered.frame.data)
                                 first = false
-                                reportFrameSent(size: size)
+                                reportFrameSent(size: size, fresh: recovered.fresh)
                                 continue
                             }
-                            try connection.sendH264(result.data)
+                            try connection.sendH264(result.frame.data)
                             first = false
-                            reportFrameSent(size: size)
+                            reportFrameSent(size: size, fresh: result.fresh)
                         }
                     }
                 } catch {
@@ -400,7 +402,8 @@ final class ZeehoOutput {
             }
         }
 
-        private func encode(_ image: CVPixelBuffer, size: InstrumentFrameSize, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+        private func encode(_ image: CVPixelBuffer, size: InstrumentFrameSize, at now: Double,
+                            forceKeyframe: Bool) -> (frame: H264EncodedFrame, fresh: Bool)? {
             do {
                 if !loggedSource {
                     loggedSource = true
@@ -428,9 +431,10 @@ final class ZeehoOutput {
                     defer { encoded = nil }
                     return encoded
                 }
-                let frame = try result?.get()
-                if frame?.isKeyframe == true { lastKeyframe = now }
-                return frame
+                guard let frame = try result?.get() else { return nil }
+                if frame.isKeyframe { lastKeyframe = now }
+                defer { fresh = false }
+                return (frame, fresh)
             } catch H264EncoderError.frameDropped {
                 return nil
             } catch {
@@ -439,11 +443,12 @@ final class ZeehoOutput {
                 lastKeyframe = -.infinity
                 lock.withLock { encoded = nil }
                 logCodecFailure(CWL("编码"), error)
+                if reportsWHMFreshness { requestKeyframe() }
                 return nil
             }
         }
 
-        private func reportFrameSent(size: InstrumentFrameSize) {
+        private func reportFrameSent(size: InstrumentFrameSize, fresh: Bool = true) {
             let now = ProcessInfo.processInfo.systemUptime
             lastDeliveredAt = now
             if !sentPicture {
@@ -458,11 +463,13 @@ final class ZeehoOutput {
             }
             if let started = lastReply {
                 counter &+= 1
+                if fresh { freshCounter &+= 1 }
                 let duration = now - started
                 if duration >= 5 {
                     let rate = Double(counter) / duration
-                    onLog(String(format: "%@实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
-                                 dashboard, rate, frameRate.rawValue, duration, counter))
+                    let frames = String(format: "%@实际发送 %.1f FPS，目标 %d FPS（%.1f 秒 / %u 帧）",
+                                        dashboard, rate, frameRate.rawValue, duration, counter)
+                    onLog(reportsWHMFreshness ? "\(frames)，源画面更新 \(freshCounter) 帧" : frames)
                     if isRelaying {
                         relayCondition.lock()
                         let inputs = relayInputFrames
@@ -474,6 +481,7 @@ final class ZeehoOutput {
                         relayPullTime = 0; relayWriteTime = 0
                     }
                     counter = 0
+                    freshCounter = 0
                     lastReply = now
                 }
             } else {

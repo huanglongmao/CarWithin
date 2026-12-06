@@ -67,6 +67,8 @@ final class NativeReceiver {
     private var whmRecovery: WHMOutputRecovery?
     private weak var whmNavigationOverlay: WHMNavigationOverlay?
     private var lastWHMSourceKeyframe: TimeInterval?
+    private var lastWHMSourceFrame: TimeInterval?
+    private var lastWHMTouchProbe: TimeInterval = -.infinity
     private var whmAudioInterruptionUntil: TimeInterval?
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
@@ -430,6 +432,7 @@ final class NativeReceiver {
         keyframeWantedSince = nil
         keyframeLastSent = nil
         lastWHMSourceKeyframe = nil
+        lastWHMSourceFrame = nil
         DispatchQueue.main.async { notify(address, port) }
     }
 
@@ -446,7 +449,28 @@ final class NativeReceiver {
                     y: UInt16(clamping: Int((min(max(entry.y, 0), 1) * Double(max(size.height - 1, 0))).rounded())),
                     down: entry.down)
             }
-            self.activeMedia?.touch(contacts)
+            let forwarded = self.activeMedia?.touch(contacts) == true
+            guard source == "whm", !points.isEmpty else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - self.lastWHMTouchProbe >= 3 else { return }
+            if !forwarded {
+                self.lastWHMTouchProbe = now
+                self.log(CWL("五本触控未转发，等待本机 CarPlay 事件通道"))
+            } else if now - (self.lastWHMSourceFrame ?? -.infinity) >= 1 {
+                self.lastWHMTouchProbe = now
+                self.requestKeyFrameOnQueue(reason: CWL("五本触控时画面未更新"))
+            }
+        }
+    }
+
+    func whmProtectedDataChanged(available: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.whmNavigationOverlay != nil, let media = self.activeMedia else { return }
+            self.touchSlots.reset()
+            let released = media.touch([])
+            self.log(CWL("五本系统保护数据状态 {1}，触控复位{2}",
+                         [available ? CWL("可用") : CWL("即将不可用"), released ? CWL("已发送") : CWL("待事件通道")]))
+            self.requestKeyFrameOnQueue(reason: CWL("五本锁屏状态切换"))
         }
     }
     func press(_ control: CarPlayControl) {
@@ -528,6 +552,8 @@ final class NativeReceiver {
         whmRecovery = nil
         whmAudioInterruptionUntil = nil
         lastWHMSourceKeyframe = nil
+        lastWHMSourceFrame = nil
+        lastWHMTouchProbe = -.infinity
         whmOutput.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()
@@ -637,7 +663,10 @@ final class NativeReceiver {
                     }
                     if configuration.ninebotAddress != nil { self.ninebot.append(data, codec: codec, keyframe: keyframe) }
                     if let profile = configuration.motorcycleProfile {
-                        if profile.whmDisplayProfile != nil { self.whmOutput.append(data, codec: codec, keyframe: keyframe) }
+                        if profile.whmDisplayProfile != nil {
+                            if codec == .h264 { self.lastWHMSourceFrame = ProcessInfo.processInfo.systemUptime }
+                            self.whmOutput.append(data, codec: codec, keyframe: keyframe)
+                        }
                         else if profile.transport == .easyConn { self.motorcyclePXC.append(data, codec: codec, keyframe: keyframe) }
                         else { self.motorcycle.append(data, codec: codec, keyframe: keyframe) }
                     }

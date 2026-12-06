@@ -155,8 +155,9 @@ final class CarPlayMediaSession {
     var hasScreenChannels: Bool { hasEventChannel && video != nil }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
-    func touch(_ contacts: [CarPlayInfo.TouchContact]) {
-        _ = sendHID(CarPlayInfo.HID.touch, CarPlayInfo.touchReport(contacts), label: CWL("触控"))
+    @discardableResult
+    func touch(_ contacts: [CarPlayInfo.TouchContact]) -> Bool {
+        sendHID(CarPlayInfo.HID.touch, CarPlayInfo.touchReport(contacts), label: CWL("触控"))
     }
     /// Momentary HID key: the press report followed by the all-released report.
     func pressHID(_ uuid: String, _ report: Data, release: Data) {

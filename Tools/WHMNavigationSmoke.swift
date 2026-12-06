@@ -57,9 +57,10 @@ enum WHMNavigationSmoke {
         f.searchResult?(Array(places.prefix(2)))
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         precondition(f.replies.last?.next == .selection && f.replies.last?.candidate == .location && f.opened.count == 1)
-        f.openResult = nil
+        f.openResult = .requiresForeground
         f.request("NAVI_DESTINATION_SELECT", "poi-failed", [["index": 2]])
         precondition(f.replies.last?.result == .unavailable && f.replies.last?.next == .selection && f.opened.last == places[1])
+        precondition(f.replies.last?.tts == "请回到手机投屏应用后再试")
         precondition(f.displayed?.places == Array(places.prefix(2)))
         f.request("NAVI_MAP_ZOOM", "zoom", [["value": "放大"]])
         precondition(f.replies.last?.result == .unavailable && f.displayed == nil)

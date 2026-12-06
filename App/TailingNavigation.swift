@@ -104,7 +104,7 @@ final class TailingNavigationSession {
         let expiresAt: TimeInterval
     }
 
-    enum MapPresentation { case guidanceRequested, preview }
+    enum MapPresentation { case guidanceRequested, preview, requiresForeground }
 
     typealias Search = (String, TailingNavigation.Reply.Candidate, @escaping ([Place]?) -> Void) -> (() -> Void)
     typealias OpenMap = (Place, @escaping (MapPresentation?) -> Void) -> Void
@@ -302,6 +302,8 @@ final class TailingNavigationSession {
             case .preview:
                 self.clearCandidates()
                 send(.init(request, .ok, "已打开路线，请在地图中开始导航"))
+            case .requiresForeground:
+                send(self.candidateReply(request, status: .unavailable, text: "请回到手机投屏应用后再试"))
             case nil:
                 send(self.candidateReply(request, status: .unavailable, text: "暂时无法开始导航，请再试一次"))
             }

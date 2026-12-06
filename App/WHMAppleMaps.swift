@@ -43,7 +43,8 @@ final class WHMAppleMaps {
 
     private func open(_ place: Place, reply: @escaping (Presentation?) -> Void) {
         let coordinate = CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude)
-        if #available(iOS 18.4, *) {
+        let foreground = UIApplication.shared.applicationState == .active
+        if foreground, #available(iOS 18.4, *) {
             var url = URLComponents()
             url.scheme = "https"
             url.host = "maps.apple.com"
@@ -51,7 +52,8 @@ final class WHMAppleMaps {
             url.queryItems = [URLQueryItem(name: "destination", value: "\(coordinate.latitude),\(coordinate.longitude)"),
                               URLQueryItem(name: "mode", value: "driving"), URLQueryItem(name: "start", value: "0")]
             guard let address = url.url else { reply(nil); return }
-            UIApplication.shared.open(address, options: [.universalLinksOnly: true]) { opened in
+            UIApplication.shared.open(address, options: [.universalLinksOnly: true]) { [log] opened in
+                log("Bulk 导航地图链接 \(opened ? "已接受" : "未接受")")
                 reply(opened ? .guidanceRequested : nil)
             }
             return
@@ -59,7 +61,8 @@ final class WHMAppleMaps {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = place.name
         let opened = item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
-        reply(opened ? .preview : nil)
+        log("Bulk 导航地图路线预览 \(foreground ? "前台" : "后台") \(opened ? "已接受" : "未接受")")
+        reply(opened ? .preview : foreground ? nil : .requiresForeground)
     }
 
     private static func coordinates(_ result: MKLocalSearch.Response) -> [Place] {
