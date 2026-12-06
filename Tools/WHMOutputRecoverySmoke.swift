@@ -11,6 +11,8 @@ struct WHMOutputRecoverySmoke {
         var starts: [(String, WHMDashboardPeer?)] = []
         var mediaReady: (() -> Void)?
         var sourceOpen = true
+        var sourceFeedback: TimeInterval?
+        var stalledSources = 0
         var sourceKeyframe: TimeInterval?
         var sourceStarts: [String] = []
         var firstFrame: ((WHMDashboardPeer) -> Void)?
@@ -20,7 +22,7 @@ struct WHMOutputRecoverySmoke {
         var stops = 0
         lazy var recovery = WHMOutputRecovery(queue: queue, retryInterval: 0.01, recoveryWindow: 0.5,
             keyframeGrace: 0.04,
-            sourceState: { .init(channelsOpen: self.sourceOpen, lastKeyframe: self.sourceKeyframe) },
+            sourceState: { .init(channelsOpen: self.sourceOpen, lastKeyframe: self.sourceKeyframe, lastFeedback: self.sourceFeedback) },
             restartSource: { self.sourceStarts.append($0) },
             currentAddress: { self.address }, startOutput: { ip, peer, ready, firstFrame, failed in
                 self.mediaReady = ready
@@ -28,7 +30,7 @@ struct WHMOutputRecoverySmoke {
                 self.firstFrame = firstFrame
                 self.failed = failed
             }, stopOutput: { self.stops += 1 }, onWaiting: { self.waits += 1 },
-            onFailure: { self.failures.append($0) })
+            onSourceStalled: { self.stalledSources += 1 }, onFailure: { self.failures.append($0) })
 
         func wait(_ condition: () -> Bool) {
             let limit = ProcessInfo.processInfo.systemUptime + 3
@@ -94,8 +96,42 @@ struct WHMOutputRecoverySmoke {
         print("PASS: rebuild a disconnected or silent CarPlay source only after dashboard negotiation, preserve a live source, ignore stop and late callbacks")
     }
 
+    static func testQuickWiFiRejoin() {
+        let f = Fixture()
+        f.start()
+        f.queue.sync {
+            f.address = "192.168.49.10" // Same DHCP lease, no dashboard TCP error.
+            f.sourceFeedback = ProcessInfo.processInfo.systemUptime
+            f.firstFrame!(f.peer)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        f.queue.sync {
+            precondition(f.starts.count == 1 && f.stalledSources == 0)
+            f.sourceFeedback = ProcessInfo.processInfo.systemUptime - 9
+        }
+        f.wait { f.starts.count == 2 }
+        f.queue.sync {
+            precondition(f.sourceOpen && f.stalledSources == 1 && f.waits == 1)
+            precondition(f.starts[1].1 == f.peer)
+            f.mediaReady!()
+        }
+        f.wait { f.sourceStarts.count == 1 }
+        f.queue.sync {
+            f.sourceFeedback = ProcessInfo.processInfo.systemUptime
+            f.firstFrame!(f.peer)
+        }
+        f.wait { !f.recovery.isRecovering }
+        Thread.sleep(forTimeInterval: 0.05)
+        f.queue.sync {
+            precondition(f.stalledSources == 1 && f.starts.count == 2 && f.failures.isEmpty)
+            f.recovery.stop()
+        }
+        print("PASS: a fast Wi-Fi rejoin with unchanged IP and still-open sockets recovers when RTSP feedback disappears")
+    }
+
     static func main() {
         testLostSource()
+        testQuickWiFiRejoin()
         let f = Fixture()
         f.start()
         f.queue.sync { f.firstFrame!(f.peer); f.failed!(100) }

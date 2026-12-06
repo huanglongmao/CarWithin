@@ -12,6 +12,11 @@ final class WHMOutputRecovery {
     struct SourceState {
         let channelsOpen: Bool
         let lastKeyframe: TimeInterval?
+        var lastFeedback: TimeInterval? = nil
+
+        func isResponsive(now: TimeInterval) -> Bool {
+            channelsOpen && lastFeedback.map { now - $0 < 8 } != false
+        }
     }
 
     typealias StartOutput = (String, WHMDashboardPeer?, @escaping () -> Void, @escaping (WHMDashboardPeer) -> Void,
@@ -23,6 +28,7 @@ final class WHMOutputRecovery {
     private let stopOutput: () -> Void
     private let onFailure: (TimeInterval?) -> Void
     private let onWaiting: () -> Void
+    private let onSourceStalled: () -> Void
     private let retryInterval: TimeInterval
     private let recoveryWindow: TimeInterval
     private let sourceState: () -> SourceState
@@ -40,7 +46,7 @@ final class WHMOutputRecovery {
          keyframeGrace: TimeInterval = 3, sourceState: @escaping () -> SourceState, restartSource: @escaping (String) -> Void,
          currentAddress: @escaping () -> String?, startOutput: @escaping StartOutput,
          stopOutput: @escaping () -> Void, onWaiting: @escaping () -> Void,
-         onFailure: @escaping (TimeInterval?) -> Void) {
+         onSourceStalled: @escaping () -> Void = {}, onFailure: @escaping (TimeInterval?) -> Void) {
         self.keyframeGrace = keyframeGrace
         self.sourceState = sourceState
         self.restartSource = restartSource
@@ -49,6 +55,7 @@ final class WHMOutputRecovery {
         self.startOutput = startOutput
         self.stopOutput = stopOutput
         self.onWaiting = onWaiting
+        self.onSourceStalled = onSourceStalled
         self.onFailure = onFailure
         self.retryInterval = retryInterval
         self.recoveryWindow = recoveryWindow
@@ -66,40 +73,60 @@ final class WHMOutputRecovery {
             self?.queue.async { [weak self] in
                 guard let self, self.attempt == id else { return }
                 self.peer = connectedPeer
+                self.lastFrame = ProcessInfo.processInfo.systemUptime
                 self.lastSourceRestart = nil
                 self.expiry?.cancel()
                 self.expiry = nil
+                self.watchSource(attempt: id)
             }
         }, { [weak self] lastFrame in
             self?.queue.async { [weak self] in
-                guard let self, self.attempt == id else { return }
-                self.attempt = nil
-                if let lastFrame { self.lastFrame = lastFrame }
-                self.stopOutput()
-                guard self.peer != nil else {
-                    self.onFailure(self.lastFrame)
-                    return
-                }
-                if self.expiry == nil {
-                    self.onWaiting()
-                    let expiry = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
-                        let lastFrame = self.lastFrame
-                        self.stop()
-                        self.onFailure(lastFrame)
-                    }
-                    self.expiry = expiry
-                    self.queue.asyncAfter(deadline: .now() + self.recoveryWindow, execute: expiry)
-                }
-                self.scheduleRetry()
+                self?.outputFailed(attempt: id, lastFrame: lastFrame)
             }
         })
+    }
+
+    private func outputFailed(attempt id: UUID, lastFrame: TimeInterval?) {
+        guard attempt == id else { return }
+        attempt = nil
+        if let lastFrame { self.lastFrame = lastFrame }
+        stopOutput()
+        guard peer != nil else {
+            onFailure(self.lastFrame)
+            return
+        }
+        if expiry == nil {
+            onWaiting()
+            let expiry = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let lastFrame = self.lastFrame
+                self.stop()
+                self.onFailure(lastFrame)
+            }
+            self.expiry = expiry
+            queue.asyncAfter(deadline: .now() + recoveryWindow, execute: expiry)
+        }
+        scheduleRetry()
+    }
+
+    private func watchSource(attempt id: UUID) {
+        queue.asyncAfter(deadline: .now() + retryInterval) { [weak self] in
+            guard let self, self.attempt == id else { return }
+            // A quick Wi-Fi rejoin can preserve the dashboard TCP connection while
+            // iOS stops sending RTSP feedback. Output FPS can still count cached pixels.
+            if self.sourceState().isResponsive(now: ProcessInfo.processInfo.systemUptime) {
+                self.watchSource(attempt: id)
+            } else {
+                self.onSourceStalled()
+                self.outputFailed(attempt: id, lastFrame: nil)
+            }
+        }
     }
 
     private func checkSource(attempt id: UUID, address: String, started: TimeInterval, afterGrace: Bool) {
         guard attempt == id, isRecovering else { return }
         let source = sourceState()
-        if !source.channelsOpen || (afterGrace && (source.lastKeyframe ?? -.infinity) < started) {
+        if !source.isResponsive(now: ProcessInfo.processInfo.systemUptime) || (afterGrace && (source.lastKeyframe ?? -.infinity) < started) {
             recoverSource(address: address)
         }
         // Also cover a peer that leaves its media connection open while waiting for video.

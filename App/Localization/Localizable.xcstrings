@@ -6216,6 +6216,23 @@
         }
       }
     },
+    "本机 CarPlay 会话已失效，正在恢复仪表投屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The local CarPlay session stopped responding. Reconnecting the dashboard."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机 CarPlay 会话已失效，正在恢复仪表投屏"
+          }
+        }
+      }
+    },
     "仪表已就绪，正在重新建立本机 CarPlay 视频源" : {
       "extractionState" : "manual",
       "localizations" : {

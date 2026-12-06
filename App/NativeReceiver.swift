@@ -204,8 +204,9 @@ final class NativeReceiver {
                         if let onWHMSourceRestart {
                             let recovery = WHMOutputRecovery(queue: self.queue,
                                 sourceState: { [weak self] in
-                                    let open = self?.sessions.values.contains { $0.media?.hasScreenChannels == true } ?? false
-                                    return .init(channelsOpen: open, lastKeyframe: self?.lastWHMSourceKeyframe)
+                                    let source = self?.sessions.values.first { $0.media?.hasScreenChannels == true }
+                                    return .init(channelsOpen: source != nil, lastKeyframe: self?.lastWHMSourceKeyframe,
+                                                 lastFeedback: source?.lastFeedback)
                                 }, restartSource: { [weak self] address in
                                     self?.restartWHMSource(address: address, notify: onWHMSourceRestart)
                                 },
@@ -215,6 +216,8 @@ final class NativeReceiver {
                                     let message = CWL("五本仪表已断开，保留本机 CarPlay，等待原仪表恢复")
                                     log(message)
                                     DispatchQueue.main.async { state(message) }
+                                }, onSourceStalled: {
+                                    log(CWL("本机 CarPlay 会话已失效，正在恢复仪表投屏"))
                                 }, onFailure: { lastFrame in
                                     DispatchQueue.main.async { onWHMConnectionFailure?(lastFrame) }
                                 })
@@ -525,6 +528,7 @@ final class NativeReceiver {
         var cipher: ControlCipher?
         var media: CarPlayMediaSession?
         var peerAddress = ""
+        var lastFeedback: TimeInterval?
         init(credentials: AirPlayCredentials?) {
             if let credentials {
                 setup = PairSetup(identifier: credentials.identifier, signingKey: credentials.signingKey) {
@@ -674,6 +678,7 @@ final class NativeReceiver {
             log(CWL("已生成 MFiSAP 响应，正在等待 iPhone 接受"))
             return RTSPResponse(body: body)
         case ("POST", "/feedback"):
+            if whmRecovery != nil { state.lastFeedback = ProcessInfo.processInfo.systemUptime }
             if let feedback = try state.media?.feedback() {
                 return RTSPResponse(body: feedback, contentType: "application/x-apple-binary-plist")
             }
