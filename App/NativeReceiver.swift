@@ -188,10 +188,11 @@ final class NativeReceiver {
                             }
                         }
                         let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
+                            let navigation = WHMAppleMaps.makeSession()
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
                                 sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
-                                phone: phone, onState: state, onTouch: touch, expectedPeer: peer,
+                                phone: phone, onState: state, onTouch: touch, onNavigation: navigation.receive, expectedPeer: peer,
                                 onMediaReady: ready, onFirstFrame: firstFrame, onConnectionFailure: failed, onLog: log, requestKeyframe: keyframe)
                             if peer != nil {
                                 // The source can send SPS/PPS just once, before the first projection.

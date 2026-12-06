@@ -355,7 +355,11 @@ struct TailingTests {
         reservations.forEach { $0.close() }
         let connection = TailingConnection(localIP: "127.0.0.1", targetIP: peer == nil ? "127.0.0.1" : "", profile: profile,
             phone: TailingPhoneInfo(package: "test.ninebot", versionCode: 2, model: "iPhone", systemVersion: "17.0", width: 1320, height: 2868, rotation: 0),
-            ports: ports, identityProvider: { identity }, expectedPeer: peer, log: { _ in })
+            ports: ports, identityProvider: { identity }, expectedPeer: peer, onNavigation: { request, valid, reply in
+                if request.function == "NAVI_START", valid() {
+                    reply(.init(request, .ok, "你要去哪？", next: .destination))
+                }
+            }, log: { _ in })
         defer { connection.close() }
         let result = Box<Error?>(nil)
         let done = DispatchGroup(); done.enter()
@@ -501,6 +505,28 @@ struct TailingTests {
                     }
                     let length = Int(try video.readExactly(4).uint32LE(0))
                     try expect(try video.readExactly(length) == (usesH264 ? accessUnit : jpeg), "逐帧 TCP 载荷完整写入")
+                }
+                if profile.isWHM {
+                    for (function, identifier) in [("VOICER_START", UInt32(251)), ("NAVI_START", 252), ("VOICER_EXIT", 253)] {
+                        let body = try TailingProtocol.json(["function_key": function, "target": [],
+                                                             "request_id": "loopback-\(identifier)"])
+                        try primary.write(TailingProtocol.control(0x10340, identifier: identifier, payload: body))
+                        let receipt = try TailingProtocol.readControl { try primary.readExactly($0, timeout: 1) }
+                        try expect(receipt.command == 0x10341 && receipt.identifier == identifier && receipt.payload.isEmpty,
+                                   "Bulk must be acknowledged on its original socket")
+                        if function == "NAVI_START" {
+                            var result = try TailingProtocol.readControl { try reverse.readExactly($0, timeout: 1) }
+                            if result.command == 0x70000000 {
+                                try reverse.write(TailingProtocol.control(0x70000001, identifier: result.identifier))
+                                result = try TailingProtocol.readControl { try reverse.readExactly($0, timeout: 1) }
+                            }
+                            let body = try TailingProtocol.object(result.payload)
+                            try expect(result.command == 0x20140 && body["request_id"] as? String == "loopback-252" &&
+                                       body["result"] as? String == "ok" && body["next_action"] as? String == "destination",
+                                       "Business reply must use the opposite socket and the original request ID")
+                            try reverse.write(TailingProtocol.control(0x20141, identifier: result.identifier))
+                        }
+                    }
                 }
                 sawFrame.signal()
                 let heartbeat = try TailingProtocol.readControl { try reverse.readExactly($0, timeout: 4) }

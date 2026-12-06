@@ -51,7 +51,7 @@ final class TailingConnection {
     private let capture: Capture
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile,
          phone: TailingPhoneInfo, sourceSize: InstrumentFrameSize?, onTouch: ((WHMTouchInput.Update) -> Void)?,
-         expectedPeer: WHMDashboardPeer?, log: @escaping (String) -> Void) { capture = Self.capture }
+         expectedPeer: WHMDashboardPeer?, onNavigation: TailingNavigation.Handler?, log: @escaping (String) -> Void) { capture = Self.capture }
     func start() throws -> InstrumentFrameSize { capture.size }
     func checkHealth() throws { try capture.health() }
     func waitForH264Request() throws { try capture.health(); Thread.sleep(forTimeInterval: 0.01) }

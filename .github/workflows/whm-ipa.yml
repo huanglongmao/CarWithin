@@ -28,6 +28,8 @@ jobs:
           "$RUNNER_TEMP/rejoin-test"
           xcrun swiftc App/TailingOutputRecovery.swift Tools/WHMOutputRecoverySmoke.swift -o "$RUNNER_TEMP/whm-recovery"
           "$RUNNER_TEMP/whm-recovery"
+          xcrun swiftc App/TailingNavigation.swift Tools/WHMNavigationSmoke.swift -o "$RUNNER_TEMP/whm-navigation"
+          "$RUNNER_TEMP/whm-navigation"
       - name: Build unsigned iPhone app
         run: bash Tools/build_unsigned_ipa.sh
       - uses: actions/upload-artifact@v4

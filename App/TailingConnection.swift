@@ -77,6 +77,9 @@ final class TailingConnection: @unchecked Sendable {
     private var signedHUID: Data?
     private var video: TailingSocket?
     private var reverseControl: TailingSocket?
+    private let onNavigation: TailingNavigation.Handler?
+    private let navigationQueue = DispatchQueue(label: "CarWithin.whm.navigation-replies")
+    private var navigationIdentifier: UInt32 = 0x10000
     private var sentH264Prefix = false
     private var mediaStarted = false
     private var mediaSize: InstrumentFrameSize?
@@ -89,13 +92,15 @@ final class TailingConnection: @unchecked Sendable {
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          sourceSize: InstrumentFrameSize? = nil, onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
-         expectedPeer: WHMDashboardPeer? = nil, log: @escaping (String) -> Void) {
+         expectedPeer: WHMDashboardPeer? = nil, onNavigation: TailingNavigation.Handler? = nil,
+         log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = expectedPeer?.address ?? targetIP; self.profile = profile; self.phone = phone
         self.expectedPeer = expectedPeer
         self.peerPort = expectedPeer?.port ?? ports.announcement
         self.ports = ports; self.identityProvider = identityProvider; self.log = log
         self.touchSourceSize = sourceSize ?? profile.preferredSize
         self.onTouch = onTouch
+        self.onNavigation = onNavigation
     }
 
     @discardableResult
@@ -318,6 +323,13 @@ final class TailingConnection: @unchecked Sendable {
             case 0x10690 where isZeeho || profile.isWHM, 0x10780 where isZeeho:
                 // 两种仪表的链路速率通知都要回执；运行日志通知沿用极核配置。
                 break
+            case TailingNavigation.requestCommand where profile.isWHM:
+                try replyControl(socket, request, payload: Data())
+                log("\(dashboard) Bulk 已回执 0x10341")
+                receiveNavigation(request.payload)
+                continue
+            case TailingNavigation.resultReceiptCommand where profile.isWHM:
+                continue
             case 0x10630 where profile.isWHM:
                 // Weather delivery is a separate command. This reply acknowledges the query.
                 try replyControl(socket, request, payload: Data())
@@ -421,6 +433,38 @@ final class TailingConnection: @unchecked Sendable {
                 try sendControl(socket, command: 0x205a0, identifier: 5, object: ["isMaskVisible": false])
                 if profile.usesH264 { try startH264Mirror(socket) }
                 startHeartbeat(socket)
+            }
+        }
+    }
+
+    private func receiveNavigation(_ payload: Data) {
+        guard let onNavigation, let request = TailingNavigation.Request.read(payload) else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 2.7
+        let valid: () -> Bool = { [weak self] in
+            guard let self, ProcessInfo.processInfo.systemUptime < deadline else { return false }
+            self.condition.lock()
+            defer { self.condition.unlock() }
+            return !self.closed && self.failure == nil && self.signedHUID != nil &&
+                self.mediaStarted && self.reverseControl != nil
+        }
+        guard valid() else { return }
+        onNavigation(request, valid) { [weak self] reply in
+            self?.navigationQueue.async { [weak self] in
+                guard let self, valid() else { return }
+                self.condition.lock()
+                let reverse = self.reverseControl
+                self.condition.unlock()
+                guard let reverse else { return }
+                self.navigationIdentifier &+= 1
+                do {
+                    let json = try JSONEncoder().encode(reply)
+                    let message = try TailingProtocol.control(TailingNavigation.resultCommand,
+                        identifier: self.navigationIdentifier, payload: json)
+                    try reverse.write(message, timeout: 0.25)
+                    self.log("\(self.dashboard) Bulk 导航已应答 \(reply.result.rawValue)")
+                } catch {
+                    self.log("\(self.dashboard) Bulk 导航应答发送失败：\(error.localizedDescription)")
+                }
             }
         }
     }
