@@ -34,15 +34,27 @@ final class InstrumentVideoCanvas {
         }
     }
 
-    func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int) throws -> CVPixelBuffer {
-        if bmsOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+    func fittedImage(_ image: CVPixelBuffer, width: Int, height: Int, navigationOverlay: CIImage? = nil) throws -> CVPixelBuffer {
+        if bmsOverlay == nil, navigationOverlay == nil,
+           CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
                                          [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
         guard status == kCVReturnSuccess, let buffer else { throw CanvasError.allocation(status) }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        compositor.render(fittedCanvas(image, in: bounds), to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let canvas = fittedCanvas(image, in: bounds)
+        let rendered = navigationOverlay.map { Self.compositeNavigation($0, over: canvas, in: bounds) } ?? canvas
+        compositor.render(rendered, to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
         return buffer
+    }
+
+    private static func compositeNavigation(_ overlay: CIImage, over canvas: CIImage, in bounds: CGRect) -> CIImage {
+        let scale = min(bounds.width * 0.68 / overlay.extent.width, bounds.height * 0.76 / overlay.extent.height)
+        let scaled = overlay.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let positioned = scaled.transformed(by: CGAffineTransform(
+            translationX: bounds.maxX - bounds.width * 0.045 - scaled.extent.maxX,
+            y: bounds.midY - scaled.extent.midY))
+        return positioned.composited(over: canvas).cropped(to: bounds)
     }
 
     func fittedCanvas(_ image: CVPixelBuffer, in bounds: CGRect) -> CIImage {

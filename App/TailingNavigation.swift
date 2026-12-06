@@ -97,7 +97,15 @@ final class TailingNavigationSession {
         }
 
         let name: String
+        var address: String? = nil
         let location: Location
+    }
+
+    struct CandidatePage {
+        let places: [Place]
+        let number: Int
+        let total: Int
+        let expiresAt: TimeInterval
     }
 
     enum MapPresentation { case guidanceRequested, preview }
@@ -108,6 +116,7 @@ final class TailingNavigationSession {
     private let search: Search
     private let openMap: OpenMap
     private let clock: () -> TimeInterval
+    private let showCandidates: (CandidatePage?) -> Void
     private let pageSize = 3
     private var seen: [(id: String, time: TimeInterval)] = []
     private var places: [Place] = []
@@ -119,9 +128,11 @@ final class TailingNavigationSession {
     private var cancelOperation: (() -> Void)?
 
     init(search: @escaping Search, openMap: @escaping OpenMap,
+         showCandidates: @escaping (CandidatePage?) -> Void = { _ in },
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.search = search
         self.openMap = openMap
+        self.showCandidates = showCandidates
         self.clock = clock
     }
 
@@ -208,6 +219,7 @@ final class TailingNavigationSession {
             }
             page = nextPage
             candidatesUntil = clock() + 60
+            displayCandidates()
             send(candidateReply(request))
         default:
             clearCandidates()
@@ -262,6 +274,7 @@ final class TailingNavigationSession {
             self.places = matches
             self.candidateType = type
             self.candidatesUntil = self.clock() + 60
+            self.displayCandidates()
             send(self.candidateReply(request))
         }
         let deadline = DispatchWorkItem { finish(nil) }
@@ -313,10 +326,16 @@ final class TailingNavigationSession {
     }
 
     private func clearCandidates() {
+        if !places.isEmpty { showCandidates(nil) }
         places.removeAll()
         candidateType = .none
         page = 0
         candidatesUntil = 0
+    }
+
+    private func displayCandidates() {
+        showCandidates(.init(places: Array(currentPage), number: page + 1,
+                             total: (places.count + pageSize - 1) / pageSize, expiresAt: candidatesUntil))
     }
 
     private func reset() {

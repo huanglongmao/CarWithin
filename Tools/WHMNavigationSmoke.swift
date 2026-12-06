@@ -9,6 +9,7 @@ enum WHMNavigationSmoke {
         var opened: [TailingNavigationSession.Place] = []
         var openResult: TailingNavigationSession.MapPresentation? = .guidanceRequested
         var replies: [TailingNavigation.Reply] = []
+        var displayed: TailingNavigationSession.CandidatePage?
         lazy var session = TailingNavigationSession(search: { query, result in
             self.searches.append(query)
             self.searchResult = result
@@ -17,7 +18,7 @@ enum WHMNavigationSmoke {
             self.opened.append(place)
             result(self.openResult)
             return {}
-        }, clock: { self.now })
+        }, showCandidates: { self.displayed = $0 }, clock: { self.now })
 
         func request(_ function: String, _ id: String, _ target: [[String: Any]] = [],
                      valid: @escaping () -> Bool = { true }) {
@@ -41,13 +42,15 @@ enum WHMNavigationSmoke {
         f.searchResult?(places)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         precondition(f.replies.last?.id == "find" && f.replies.last?.count == 3)
+        precondition(f.displayed?.number == 1 && f.displayed?.total == 2 && f.displayed?.places == Array(places.prefix(3)))
         f.request("NAVI_CANDIDATE_PAGE", "page", [["direction": "next"]])
         precondition(f.replies.last?.count == 2)
+        precondition(f.displayed?.number == 2 && f.displayed?.places == Array(places.suffix(2)) && f.displayed?.expiresAt == f.now + 60)
         f.request("NAVI_DESTINATION_SELECT", "out-of-range", [["index": 3]])
         precondition(f.replies.last?.result == .rejected && f.replies.last?.count == 2)
         f.request("NAVI_DESTINATION_SELECT", "choose", [["index": 2]])
         precondition(f.replies.last?.id == "choose" && f.replies.last?.result == .ok && f.opened == [places[4]])
-        precondition(f.replies.last?.tts == "已请求地图开始导航")
+        precondition(f.replies.last?.tts == "已请求地图开始导航" && f.displayed == nil)
         f.request("NAVI_CANCEL", "cancel-route")
         precondition(f.replies.last?.result == .unavailable)
 
@@ -58,8 +61,9 @@ enum WHMNavigationSmoke {
         f.openResult = nil
         f.request("NAVI_DESTINATION_SELECT", "poi-failed", [["index": 2]])
         precondition(f.replies.last?.result == .unavailable && f.replies.last?.next == .selection && f.opened.last == places[1])
+        precondition(f.displayed?.places == Array(places.prefix(2)))
         f.request("NAVI_MAP_ZOOM", "zoom", [["value": "放大"]])
-        precondition(f.replies.last?.result == .unavailable)
+        precondition(f.replies.last?.result == .unavailable && f.displayed == nil)
         f.request("NAVI_START", "ignored", [["destination": "断开的会话"]], valid: { false })
         precondition(f.searches == ["广州塔", "加油站"])
         f.request("NAVI_START", "pending", [["destination": "广州市"]])
@@ -96,6 +100,6 @@ enum WHMNavigationSmoke {
         let invalidID = Data(#"{"function_key":"NAVI_START","request_id":"bad\u0000id","target":[]}"#.utf8)
         let invalidIndex = Data(#"{"function_key":"NAVI_DESTINATION_SELECT","request_id":"id","target":[{"index":true}]}"#.utf8)
         precondition([oversized, invalidID, invalidIndex].allSatisfy { TailingNavigation.Request.read($0) == nil })
-        print("PASS: Bulk JSON, destination prompt, search, deduplication, numbered candidates, paging, stale reply, and Maps outcome")
+        print("PASS: Bulk JSON, destination prompt, search, deduplication, numbered candidates, matching display pages, stale reply, and Maps outcome")
     }
 }

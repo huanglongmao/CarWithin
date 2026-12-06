@@ -23,6 +23,7 @@ final class ZeehoOutput {
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onTouch: ((WHMTouchInput.Update) -> Void)? = nil, onNavigation: TailingNavigation.Handler? = nil,
+               navigationOverlay: WHMNavigationOverlay? = nil,
                expectedPeer: WHMDashboardPeer? = nil, onMediaReady: (() -> Void)? = nil,
                onFirstFrame: ((WHMDashboardPeer) -> Void)? = nil,
                onConnectionFailure: ((TimeInterval?) -> Void)? = nil,
@@ -40,7 +41,8 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           expectedPeer: expectedPeer, onFirstFrame: onFirstFrame, onState: onState, onTouch: onTouch, onNavigation: onNavigation, onLog: onLog, requestKeyframe: requestKeyframe)
+                           expectedPeer: expectedPeer, onFirstFrame: onFirstFrame, onState: onState, onTouch: onTouch,
+                           onNavigation: onNavigation, navigationOverlay: navigationOverlay, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
@@ -100,6 +102,7 @@ final class ZeehoOutput {
         private var waitingForIDR = true
         private var latest: CVPixelBuffer?
         private let canvas = InstrumentVideoCanvas()
+        private let navigationOverlay: WHMNavigationOverlay?
         private var fresh = false
         private let origin = ProcessInfo.processInfo.systemUptime
         private var lastFrame = -Double.infinity
@@ -120,6 +123,7 @@ final class ZeehoOutput {
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
              phone: TailingPhoneInfo, expectedPeer: WHMDashboardPeer?, onFirstFrame: ((WHMDashboardPeer) -> Void)?,
              onState: @escaping (String) -> Void, onTouch: ((WHMTouchInput.Update) -> Void)?, onNavigation: TailingNavigation.Handler?,
+             navigationOverlay: WHMNavigationOverlay?,
              onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
@@ -132,6 +136,7 @@ final class ZeehoOutput {
             self.encodeProfileName = encodeProfileName
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
             self.onFirstFrame = onFirstFrame
+            self.navigationOverlay = navigationOverlay
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                 profile: profile, phone: phone, sourceSize: sourceSize, onTouch: onTouch, expectedPeer: expectedPeer, onNavigation: onNavigation, log: onLog)
             self.onState = onState
@@ -415,7 +420,8 @@ final class ZeehoOutput {
                     lastKeyframe = -.infinity
                 }
                 guard let encoder else { return nil }
-                try encoder.encode(try fittedImage(image, to: size), presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
+                let output = try canvas.fittedImage(image, width: size.width, height: size.height, navigationOverlay: navigationOverlay?.image(at: now))
+                try encoder.encode(output, presentationTime: CMTime(seconds: now, preferredTimescale: 1_000_000),
                                    forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
                 encoder.complete()
                 let result = lock.withLock {
@@ -435,10 +441,6 @@ final class ZeehoOutput {
                 logCodecFailure(CWL("编码"), error)
                 return nil
             }
-        }
-
-        private func fittedImage(_ image: CVPixelBuffer, to size: InstrumentFrameSize) throws -> CVPixelBuffer {
-            try canvas.fittedImage(image, width: size.width, height: size.height)
         }
 
         private func reportFrameSent(size: InstrumentFrameSize) {
