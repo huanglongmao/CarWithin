@@ -213,9 +213,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoAddressField = UITextField()
     private let instrumentAutoStartSwitch = UISwitch()
     private var instrumentAutoStartTimer: Timer?
-    private var instrumentAutoStartProbing = false
-    private var instrumentAutoStartSuppressed: String?
-    private var instrumentAutoStartGeneration = UUID()
+    private var instrumentAutoStartProbeID: UUID?
+    private let presetAutoStartSwitch = UISwitch()
+    private var instrumentAutoStart = InstrumentAutoStart()
 
     /// 春风 5 寸 / 6.2 寸共用地址与端口，只有画面规格不同。
     private var cfmotoProfile: CfmotoProfile? {
@@ -962,8 +962,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshScreenMenu()
         }
         #endif
-        wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
+        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                if path.status != .satisfied { self?.instrumentAutoStart.reset() }
+                self?.refreshNetworkAddresses()
+            }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
@@ -2007,8 +2010,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false) {
         if !keepVehicleNavigation { stopVehicleProjection() }
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
+        instrumentAutoStart.suppress(instrumentAutoStartTarget())
         if !keepVehicleNavigation {
             antBMS.setReceiving(false)
         }
@@ -2075,20 +2077,94 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHintTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
     }
-    private func instrumentAutoStartEndpoint() -> (local: String, target: String, key: String)? {
-        guard outputMode.cfmoto, let local = ReceiverConfiguration.wifiIPv4Address() else { return nil }
-        let typed = cfmotoAddressField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let target = typed.isEmpty ? PxcConnection.gateway(for: local) : typed else { return nil }
-        return (local, target, "\(outputMode.rawValue):\(local):\(target)")
+    private var supportsInstrumentProbe: Bool {
+        outputMode.cfmoto || outputMode.zeehoProfile != nil || outputMode == .tailing ||
+            outputMode.ninebotMode != nil || outputMode == .shouqu || outputMode.motorcycleProfile?.whmDisplayProfile != nil
     }
-    @objc private func instrumentAutoStartChanged() {
+
+    private func instrumentAutoStartTarget() -> InstrumentAutoStart.Target? {
+        guard outputMode.usesInstrumentWiFi, let localIP = ReceiverConfiguration.wifiIPv4Address(),
+              let name = ssidField.text, !name.isEmpty else { return nil }
+        let ssid = Data(name.utf8)
+        if presetAutoStartSwitch.isOn {
+            guard let selected = WiFiPresetStore.selected(), Data(selected.ssid.utf8) == ssid else { return nil }
+        }
+        return .init(output: outputMode.rawValue, localIP: localIP, ssid: ssid,
+                     probeAddress: instrumentAutoStartSwitch.isOn ? configuredProbeAddress : nil)
+    }
+
+    private var canAutoStartInstrument: Bool {
+        !running && !waitingForNetwork && modeControl.selectedSegmentIndex == 1 && identity != nil &&
+            viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive &&
+            presentedViewController == nil && navigationController?.presentedViewController == nil &&
+            (openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty) &&
+            (1...196).contains(Int(channelField.text ?? "") ?? 36)
+    }
+
+    private var configuredProbeAddress: String {
+        let field: UITextField
+        switch outputMode {
+        case .cfmoto5, .cfmoto62: field = cfmotoAddressField
+        case .tailing: field = tailingAddressField
+        case .ninebot, .ninebotSeven, .ninebot43: field = activeNinebotAddressField
+        default:
+            if outputMode.zeehoProfile != nil {
+                if usesAutomaticZeehoAddress { return "" }
+                field = activeZeehoAddressField
+            } else {
+                field = motorcycleAddressField
+            }
+        }
+        return field.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Capture the selected output and UI fields on the main thread before doing any network I/O.
+    private func makeInstrumentProbe(localIP: String) -> (() -> Bool)? {
+        guard supportsInstrumentProbe else { return nil }
+        let mode = outputMode
+        let typed = configuredProbeAddress
+        let automaticZeeho = mode.zeehoProfile != nil && usesAutomaticZeehoAddress
+        let discoverWHM = mode.motorcycleProfile?.whmDisplayProfile != nil && typed.isEmpty
+        let ninebot = mode.ninebotMode
+        let phoneType: PxcAutoStartProbe.PhoneType = mode.cfmoto ? .android : .iOS
+        let hello = mode == .shouqu ? (try? ShouquProtocol.hello) : nil
+        return {
+            if discoverWHM {
+                if let endpoint = EasyConnDiscovery.find(expected: nil, requiresPackage: false) {
+                    return PxcAutoStartProbe.verify(localIP: localIP, targetIP: endpoint.address,
+                                                    port: endpoint.port, phoneType: .iOS)
+                }
+                guard let gateway = TailingDiscovery.whmHotspotAddress(for: localIP) else { return false }
+                return PxcAutoStartProbe.verify(localIP: localIP, targetIP: gateway, phoneType: .iOS)
+            }
+            let targets = automaticZeeho ? TailingDiscovery.autoStartCandidates(localIP: localIP) :
+                [typed.isEmpty ? PxcConnection.gateway(for: localIP) : typed].compactMap { $0 }
+            return targets.contains { target in
+                if let ninebot {
+                    return NinebotOutput.verifyInstrument(localIP: localIP, targetIP: target, mode: ninebot)
+                }
+                return PxcAutoStartProbe.verify(localIP: localIP, targetIP: target, phoneType: phoneType, hello: hello)
+            }
+        }
+    }
+
+    @objc private func instrumentAutoStartChanged(_ sender: UISwitch) {
+        if sender.isOn {
+            let other = sender === presetAutoStartSwitch ? instrumentAutoStartSwitch : presetAutoStartSwitch
+            other.setOn(false, animated: true)
+            if sender === presetAutoStartSwitch && canDetectWiFiName && locationManager.authorizationStatus == .notDetermined {
+                locationManager.requestWhenInUseAuthorization()
+            }
+        }
+        UserDefaults.standard.set(presetAutoStartSwitch.isOn, forKey: "autoStartOnPresetWiFi")
         UserDefaults.standard.set(instrumentAutoStartSwitch.isOn, forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartGeneration = UUID()
-        instrumentAutoStartSuppressed = nil
+        instrumentAutoStart.reset()
         ensureInstrumentAutoStartTimer()
     }
+
     private func ensureInstrumentAutoStartTimer() {
-        guard instrumentAutoStartSwitch.isOn, UIApplication.shared.applicationState == .active else {
+        guard (presetAutoStartSwitch.isOn && canDetectWiFiName || instrumentAutoStartSwitch.isOn && supportsInstrumentProbe),
+              UIApplication.shared.applicationState == .active else {
             instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
             return
         }
@@ -2097,34 +2173,68 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.probeInstrumentAutoStart()
         }
     }
-    private func probeInstrumentAutoStart() {
-        guard instrumentAutoStartSwitch.isOn, !instrumentAutoStartProbing, !running, !waitingForNetwork,
-              modeControl.selectedSegmentIndex == 1, identity != nil,
-              UIApplication.shared.applicationState == .active, presentedViewController == nil,
-              let endpoint = instrumentAutoStartEndpoint(), endpoint.key != instrumentAutoStartSuppressed else { return }
-        // Validate all normal start requirements before sending an experimental discovery request.
-        if needsNetworkDetails {
-            guard !(ssidField.text ?? "").isEmpty, openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else { return }
+
+    func startOnWiFiJoin(ssid: Data, localIP: String) {
+        guard presetAutoStartSwitch.isOn, canAutoStartInstrument,
+              let target = instrumentAutoStartTarget(), target.localIP == localIP, target.ssid == ssid else { return }
+        // The Wi-Fi-joined automation is a new join event even when the app was suspended
+        // throughout the intervening disconnect and DHCP reused the previous address.
+        checkPresetNetwork(target, joinedSSID: ssid)
+    }
+
+    private func checkPresetNetwork(_ target: InstrumentAutoStart.Target, joinedSSID: Data? = nil) {
+        let generation = instrumentAutoStart.generation
+        guard canDetectWiFiName else {
+            finishPresetCheck(target, generation: generation, ssid: joinedSSID, newJoin: joinedSSID != nil)
+            return
         }
-        guard (1...196).contains(Int(channelField.text ?? "") ?? 36) else { return }
-        instrumentAutoStartProbing = true
-        let generation = instrumentAutoStartGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let verified = PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: endpoint.target)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.instrumentAutoStartProbing = false
-                guard verified, generation == self.instrumentAutoStartGeneration,
-                      self.instrumentAutoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
-                      self.modeControl.selectedSegmentIndex == 1,
-                      UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
-                      self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
-                self.instrumentAutoStartSuppressed = endpoint.key
-                self.log("实验自动启动：已核对春风 PXC 探测应答，启动本机 CarPlay")
-                self.toggleReceiver()
+        let probeID = UUID()
+        instrumentAutoStartProbeID = probeID
+        NEHotspotNetwork.fetchCurrent { [weak self] network in
+            let ssid = network?.ssidData ?? joinedSSID
+            DispatchQueue.main.async {
+                guard let self, self.instrumentAutoStartProbeID == probeID else { return }
+                self.instrumentAutoStartProbeID = nil
+                self.finishPresetCheck(target, generation: generation, ssid: ssid, newJoin: joinedSSID != nil)
             }
         }
     }
+
+    private func finishPresetCheck(_ target: InstrumentAutoStart.Target, generation: UUID, ssid: Data?, newJoin: Bool) {
+        guard presetAutoStartSwitch.isOn, canAutoStartInstrument, generation == instrumentAutoStart.generation,
+              target == instrumentAutoStartTarget(), instrumentAutoStart.matchesPreset(ssid, target: target) else { return }
+        if newJoin { instrumentAutoStart.reset() }
+        startVerifiedInstrument(target, generation: instrumentAutoStart.generation)
+    }
+
+    private func probeInstrumentAutoStart() {
+        guard canAutoStartInstrument, instrumentAutoStartProbeID == nil, let target = instrumentAutoStartTarget() else { return }
+        if presetAutoStartSwitch.isOn {
+            if canDetectWiFiName { checkPresetNetwork(target) }
+            return
+        }
+        guard instrumentAutoStartSwitch.isOn, instrumentAutoStart.suppressed != target,
+              let probe = makeInstrumentProbe(localIP: target.localIP) else { return }
+        let probeID = UUID()
+        instrumentAutoStartProbeID = probeID
+        let generation = instrumentAutoStart.generation
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let verified = probe()
+            DispatchQueue.main.async {
+                guard let self, self.instrumentAutoStartProbeID == probeID else { return }
+                self.instrumentAutoStartProbeID = nil
+                if verified { self.startVerifiedInstrument(target, generation: generation) }
+            }
+        }
+    }
+
+    private func startVerifiedInstrument(_ target: InstrumentAutoStart.Target, generation: UUID) {
+        guard canAutoStartInstrument,
+              instrumentAutoStart.claim(target, generation: generation, current: instrumentAutoStartTarget()) else { return }
+        log(CWL("已满足当前车型的自动启动条件，启动本机 CarPlay"))
+        toggleReceiver()
+    }
+
     @objc private func modeChanged() {
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
@@ -2215,6 +2325,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        ensureInstrumentAutoStartTimer()
         refreshNetworkAddresses()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -2356,7 +2467,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
     @objc private func backgrounded() {
-        instrumentAutoStartGeneration = UUID()
+        instrumentAutoStart.invalidate()
         instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
         updateCheckTask?.cancel()
         receiverBrowser.stop()
@@ -2408,7 +2519,10 @@ extension ReceiverViewController {
         headUnitOutput.groups = brands.map { ChoiceMenu.Group(title: $0.0, indices: $0.1.map(\.menuIndex)) }
 
         instrumentAutoStartSwitch.isOn = UserDefaults.standard.bool(forKey: "experimentalInstrumentAutoStart")
-        instrumentAutoStartSwitch.addTarget(self, action: #selector(instrumentAutoStartChanged), for: .valueChanged)
+        presetAutoStartSwitch.isOn = UserDefaults.standard.bool(forKey: "autoStartOnPresetWiFi")
+        for control in [instrumentAutoStartSwitch, presetAutoStartSwitch] {
+            control.addTarget(self, action: #selector(instrumentAutoStartChanged(_:)), for: .valueChanged)
+        }
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
             defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
@@ -2765,6 +2879,7 @@ extension ReceiverViewController {
     }
 
     @objc private func headUnitOutputChanged() {
+        ensureInstrumentAutoStartTimer()
         saveMotorcycleAddress()
         motorcycleScanGeneration += 1; motorcycleScanner?.stop(); motorcycleScanner = nil
         loadMotorcycleAddress()
@@ -2788,6 +2903,7 @@ extension ReceiverViewController {
 
     /// Shows settings and, when needed, takes the user to the relevant connection settings.
     func revealSettings(wifi: Bool = false, output: Bool = false, vehicle: Bool = false) {
+        instrumentAutoStart.invalidate()
         view.endEditing(true)
         if let navigation = settingsNavigation {
             if wifi, activeWiFiForm == nil {
@@ -3005,6 +3121,7 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.ninebotVehiclePage() })
             }
             connection.append(.page(CWL("输出设置"), icon: ("slider.horizontal.3", .systemGray)) { [unowned self] in self.headUnitPage() })
+            if outputMode.usesInstrumentWiFi { connection.append(autoStartSettingsRow()) }
             if outputMode == .browser {
                 connection.append(.page(CWL("HTTPS 设置"), icon: ("lock.shield", .systemBlue)) { [unowned self] in self.httpsSettingsPage() })
             }
@@ -3899,15 +4016,32 @@ extension ReceiverViewController {
         return controller
     }
 
+    private func autoStartSettingsRow() -> SettingsRow {
+        .page(CWL("仪表自动启动"), icon: ("bolt.car.fill", .systemOrange)) { [unowned self] in
+            self.page(CWL("仪表自动启动")) { [unowned self] in
+                let setup = canDetectWiFiName
+                    ? CWL("在系统 Wi-Fi 打开仪表热点的「自动加入」。允许 CarWithin 读取当前 Wi-Fi 后，回到首页，网络名称匹配所选预设时自动投屏。")
+                    : CWL("在系统 Wi-Fi 打开仪表热点的「自动加入」。在快捷指令创建加入该 Wi-Fi 的自动化，将「获取网络详细信息」的 Wi-Fi 名称传给「按当前 Wi-Fi 预设投屏」。")
+                var sections = [SettingsSection(footer: setup, [
+                    .control(CWL("连接当前 Wi-Fi 预设后启动"), icon: ("wifi", .systemBlue), presetAutoStartSwitch)
+                ])]
+                if supportsInstrumentProbe {
+                    sections.append(SettingsSection(footer: CWL("也可按仪表协议识别。加入仪表 Wi-Fi 后，CarWithin 在首页收到所选车型的仪表应答时启动。两种方式选一种，默认关闭。"), [
+                        .control(CWL("收到仪表应答后启动"), icon: ("bolt.car.fill", .systemOrange), instrumentAutoStartSwitch)
+                    ]))
+                }
+                return sections
+            }
+        }
+    }
+
     private func experimentSections() -> [SettingsSection] {
-        let automatic = SettingsSection(CWL("仪表自动启动（实验）"), footer: CWL("默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。"), [
-            .control(CWL("检测到春风仪表自动启动"), icon: ("bolt.car.fill", .systemOrange), instrumentAutoStartSwitch)
-        ])
-        var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        var sections = [SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }
         ])]
+        if outputMode.usesInstrumentWiFi { sections.insert(SettingsSection([autoStartSettingsRow()]), at: 0) }
         if UIDevice.current.userInterfaceIdiom == .pad {
             sections.append(SettingsSection(CWL("iPad 模式"), footer: CWL("接收其他 iPhone 的 CarPlay，或把这台设备的 CarPlay 投送到另一台 iPad。"), [.view(modeControl)]))
             if modeControl.selectedSegmentIndex == 0 {

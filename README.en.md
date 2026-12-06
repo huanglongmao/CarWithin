@@ -8,6 +8,8 @@ CarWithin runs CarPlay on the same iPhone that generates its interface. Use CarP
 
 ![CarWithin connection diagram showing playback on iPhone and output to a browser, wireless CarLife, compatible dashboards, or experimental AirPlay.](docs/images/carwithin-connections-en.png)
 
+On the `whm` branch, all iOS dashboard profiles, including the WHM NWZ150 and NWT150, can start projection when the iPhone joins the selected Wi-Fi preset. Enable Auto-Join for the network and select **Settings → Dashboard auto-start** in CarWithin. For a sideloaded build, create a Wi-Fi join automation in Shortcuts and pass the Wi-Fi name from **Get Network Details** to **Start projection for the current Wi-Fi preset**.
+
 ## Download and install
 
 ### iPhone / iPad

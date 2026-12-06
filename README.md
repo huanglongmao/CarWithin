@@ -8,6 +8,8 @@ CarWithin 在同一台 iPhone 上启动、显示和触控本机 CarPlay。你可
 
 ![CarWithin 连接示意图：iPhone 本机显示，也可输出到浏览器、无线 CarLife、兼容仪表或实验性 AirPlay。](docs/images/carwithin-connections-zh.png)
 
+`whm` 分支支持所有 iOS 仪表车型在连上所选 Wi-Fi 预设后自动投屏，包含五本 NWZ150 和 NWT150。首次配置见[自动投屏说明](WHM-BUILD.md#连上仪表热点后自动投屏)。
+
 ## 下载与安装
 
 ### iPhone / iPad

@@ -6114,18 +6114,155 @@
         }
       }
     },
-    "仪表自动启动（实验）" : {
+    "仪表自动启动" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Instrument auto-start (experimental)"
+            "value" : "Dashboard auto-start"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "仪表自动启动（实验）"
+            "value" : "仪表自动启动"
+          }
+        }
+      }
+    },
+    "按当前 Wi-Fi 预设投屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start projection for the current Wi-Fi preset"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按当前 Wi-Fi 预设投屏"
+          }
+        }
+      }
+    },
+    "当前 Wi-Fi 名称" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current Wi-Fi name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前 Wi-Fi 名称"
+          }
+        }
+      }
+    },
+    "已满足当前车型的自动启动条件，启动本机 CarPlay" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-start conditions met for the selected dashboard. Starting local CarPlay."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已满足当前车型的自动启动条件，启动本机 CarPlay"
+          }
+        }
+      }
+    },
+    "连接当前 Wi-Fi 预设后启动" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start when connected to the selected Wi-Fi preset"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接当前 Wi-Fi 预设后启动"
+          }
+        }
+      }
+    },
+    "收到仪表应答后启动" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Start when the dashboard responds"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收到仪表应答后启动"
+          }
+        }
+      }
+    },
+    "在系统 Wi-Fi 打开仪表热点的「自动加入」。允许 CarWithin 读取当前 Wi-Fi 后，回到首页，网络名称匹配所选预设时自动投屏。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on Auto-Join for the dashboard Wi-Fi in Settings. Allow CarWithin to read the current Wi-Fi name and return to the home screen. Projection starts when the name matches the selected preset."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在系统 Wi-Fi 打开仪表热点的「自动加入」。允许 CarWithin 读取当前 Wi-Fi 后，回到首页，网络名称匹配所选预设时自动投屏。"
+          }
+        }
+      }
+    },
+    "在系统 Wi-Fi 打开仪表热点的「自动加入」。在快捷指令创建加入该 Wi-Fi 的自动化，将「获取网络详细信息」的 Wi-Fi 名称传给「按当前 Wi-Fi 预设投屏」。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on Auto-Join for the dashboard Wi-Fi in Settings. In Shortcuts, create a Wi-Fi join automation and pass the Wi-Fi name from Get Network Details to Start projection for the current Wi-Fi preset."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在系统 Wi-Fi 打开仪表热点的「自动加入」。在快捷指令创建加入该 Wi-Fi 的自动化，将「获取网络详细信息」的 Wi-Fi 名称传给「按当前 Wi-Fi 预设投屏」。"
+          }
+        }
+      }
+    },
+    "也可按仪表协议识别。加入仪表 Wi-Fi 后，CarWithin 在首页收到所选车型的仪表应答时启动。两种方式选一种，默认关闭。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alternatively, join the dashboard Wi-Fi and leave CarWithin on its home screen. Projection starts after the selected dashboard protocol responds. Choose one method. Both are off by default."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也可按仪表协议识别。加入仪表 Wi-Fi 后，CarWithin 在首页收到所选车型的仪表应答时启动。两种方式选一种，默认关闭。"
           }
         }
       }
@@ -15791,22 +15928,6 @@
         }
       }
     },
-    "检测到春风仪表自动启动" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Start automatically when a CFMOTO instrument is detected"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检测到春风仪表自动启动"
-          }
-        }
-      }
-    },
     "检测到静音播放已停止" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23474,22 +23595,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认 36，一般无需修改"
-          }
-        }
-      }
-    },
-    "默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Off by default. CFMOTO 5/6.2-inch only: while the app is in the foreground, stopped and outside Settings, a valid PXC response can start local CarPlay. Join the instrument Wi-Fi and configure CarPlay first. This does not wake the app in the background. After stopping manually, toggle this option off and on to retry on the same address."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。"
           }
         }
       }

@@ -18,6 +18,30 @@ final class NinebotOutput {
         case fiveInch, sevenInch, fourThreeInch
     }
 
+    /// Use the same source port, packet and reply parser as a running session.
+    static func verifyInstrument(localIP: String, targetIP: String, mode: Mode) -> Bool {
+        do {
+            let port = NinebotH264Packetizer.controlPort
+            let socket = try NinebotUDPSocket(localIP: localIP, localPort: port, remoteIP: targetIP, remotePort: port)
+            defer { socket.close() }
+            let counter = UInt32.random(in: 1...UInt32.max)
+            let packet = mode == .fourThreeInch ? NinebotJPEGPacketizer.heartbeat(counter: counter)
+                                               : NinebotH264Packetizer.heartbeat(counter: counter)
+            try socket.send(packet, retryOnBackpressure: false)
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if let response = try socket.receive() {
+                    let reply = mode == .sevenInch ? NinebotH264Packetizer.sevenInchHeartbeatReply(response)?.counter
+                                                  : NinebotH264Packetizer.heartbeatReplyCounter(response)
+                    if reply == counter { return true }
+                } else {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
+        } catch { return false }
+        return false
+    }
+
     private let queue = DispatchQueue(label: "CarWithin.ninebot", qos: .userInitiated)
     private var session: Session?
 
