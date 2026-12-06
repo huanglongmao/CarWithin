@@ -104,15 +104,27 @@ final class TailingNavigationSession {
         let expiresAt: TimeInterval
     }
 
-    enum MapPresentation { case guidanceRequested, preview, requiresForeground }
+    struct RouteNotice {
+        let destination: String
+        let submitted: Bool
+        let expiresAt: TimeInterval
+    }
 
-    typealias Search = (String, TailingNavigation.Reply.Candidate, @escaping ([Place]?) -> Void) -> (() -> Void)
+    enum SearchResult {
+        case places([Place])
+        case locationUnavailable(authorized: Bool)
+    }
+
+    enum MapPresentation { case guidanceRequested, preview, backgroundRequestSubmitted, requiresForeground }
+
+    typealias Search = (String, TailingNavigation.Reply.Candidate, @escaping (SearchResult?) -> Void) -> (() -> Void)
     typealias OpenMap = (Place, @escaping (MapPresentation?) -> Void) -> Void
 
     private let search: Search
     private let openMap: OpenMap
     private let clock: () -> TimeInterval
     private let showCandidates: (CandidatePage?) -> Void
+    private let showRouteNotice: (RouteNotice?) -> Void
     private let pageSize = 3
     private var seen: [(id: String, time: TimeInterval)] = []
     private var places: [Place] = []
@@ -125,10 +137,12 @@ final class TailingNavigationSession {
 
     init(search: @escaping Search, openMap: @escaping OpenMap,
          showCandidates: @escaping (CandidatePage?) -> Void = { _ in },
+         showRouteNotice: @escaping (RouteNotice?) -> Void = { _ in },
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.search = search
         self.openMap = openMap
         self.showCandidates = showCandidates
+        self.showRouteNotice = showRouteNotice
         self.clock = clock
     }
 
@@ -162,12 +176,14 @@ final class TailingNavigationSession {
 
         if request.function == "VOICER_START" || request.function == "VOICER_EXIT" {
             reset()
+            if request.function == "VOICER_START" { showRouteNotice(nil) }
             return
         }
 
         if request.function == "NAVI_CANCEL" {
             let hadDialog = pending != nil || !currentPage.isEmpty
             reset()
+            showRouteNotice(nil)
             send(.init(request, hadDialog ? .ok : .unavailable,
                        hadDialog ? "已取消本次查询" : "请在手机地图结束导航"))
             return
@@ -180,6 +196,7 @@ final class TailingNavigationSession {
         let target = request.target.first
         switch request.function {
         case "NAVI_START":
+            showRouteNotice(nil)
             clearCandidates()
             if let destination = target?.destination {
                 find(destination, type: .destination, request: request, valid: valid, send: send)
@@ -187,6 +204,7 @@ final class TailingNavigationSession {
                 send(.init(request, .ok, "你要去哪？", next: .destination))
             }
         case "NAVI_POI_SEARCH":
+            showRouteNotice(nil)
             clearCandidates()
             guard let query = target?.destination else {
                 send(.init(request, .rejected, "请说出要搜索的地点"))
@@ -249,12 +267,18 @@ final class TailingNavigationSession {
         let latestReply = ProcessInfo.processInfo.systemUptime + 2.35
         let retry: TailingNavigation.Reply.Next = type == .destination ? .destination : .none
         pending = token
-        let finish: ([Place]?) -> Void = { [weak self] matches in
+        let finish: (SearchResult?) -> Void = { [weak self] result in
             guard let self, self.pending == token else { return }
             self.endOperation()
             guard valid() else { return }
-            guard let matches else {
-                send(.init(request, .unavailable, "地图查询暂时没有结果，请再说一次地点", next: retry))
+            guard case .places(let matches) = result else {
+                let message: String
+                if case .locationUnavailable(let authorized) = result {
+                    message = authorized ? "暂未取得当前位置，请稍后重试" : "搜索附近地点需要手机定位，请先允许定位"
+                } else {
+                    message = "地图查询暂时没有结果，请再说一次地点"
+                }
+                send(.init(request, .unavailable, message, next: retry))
                 return
             }
             guard let first = matches.first else {
@@ -302,8 +326,15 @@ final class TailingNavigationSession {
             case .preview:
                 self.clearCandidates()
                 send(.init(request, .ok, "已请求显示路线，请在地图中开始导航"))
+            case .backgroundRequestSubmitted:
+                self.clearCandidates()
+                self.showRouteNotice(.init(destination: place.name, submitted: true, expiresAt: self.clock() + 6))
+                send(.init(request, .ok, "已请求显示路线，如果没有显示，请用 Siri 导航"))
             case .requiresForeground:
-                send(self.candidateReply(request, status: .unavailable, text: "请回到手机投屏应用后再试"))
+                if self.currentPage.isEmpty {
+                    self.showRouteNotice(.init(destination: place.name, submitted: false, expiresAt: self.clock() + 6))
+                }
+                send(self.candidateReply(request, status: .unavailable, text: "请用 Siri 导航，或回到手机投屏应用后重试"))
             case nil:
                 send(self.candidateReply(request, status: .unavailable, text: "暂时无法开始导航，请再试一次"))
             }

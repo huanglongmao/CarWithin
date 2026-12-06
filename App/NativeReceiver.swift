@@ -197,7 +197,7 @@ final class NativeReceiver {
                         let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
                             let overlay = WHMNavigationOverlay(nightMode: self?.nightMode ?? false)
                             self?.whmNavigationOverlay = overlay
-                            let navigation = maps.makeSession(showCandidates: overlay.show)
+                            let navigation = maps.makeSession(overlay: overlay)
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
                                 sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
@@ -437,6 +437,7 @@ final class NativeReceiver {
         keyframeLastSent = nil
         lastWHMSourceKeyframe = nil
         lastWHMSourceFrame = nil
+        touchSlots.reset()
         DispatchQueue.main.async { notify(address, port) }
     }
 
@@ -469,9 +470,9 @@ final class NativeReceiver {
 
     func whmProtectedDataChanged(available: Bool) {
         queue.async { [weak self] in
-            guard let self, self.whmNavigationOverlay != nil, let media = self.activeMedia else { return }
+            guard let self, self.whmAppleMaps != nil else { return }
             self.touchSlots.reset()
-            let released = media.touch([])
+            let released = self.activeMedia?.touch([]) == true
             self.log(CWL("五本系统保护数据状态 {1}，触控复位{2}",
                          [available ? CWL("可用") : CWL("即将不可用"), released ? CWL("已发送") : CWL("待事件通道")]))
             self.requestKeyFrameOnQueue(reason: CWL("五本锁屏状态切换"))
@@ -518,35 +519,37 @@ final class NativeReceiver {
         queue.async { [weak self] in self?.requestKeyFrameOnQueue(reason: reason) }
     }
     private func requestKeyFrameOnQueue(reason: String) {
-        let now = DispatchTime.now()
-        let firstRequest = keyframeWantedSince == nil
-        if firstRequest { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
-        // 250 ms throttle: several viewers recovering together share one request.
-        if let last = keyframeLastSent, now < last + .milliseconds(250) {
-            if firstRequest {
-                let run = generation
-                queue.asyncAfter(deadline: last + .milliseconds(250)) { [weak self] in
-                    guard let self, self.generation == run, self.keyframeWantedSince == now, self.keyframeAttempts == 0 else { return }
-                    self.sendKeyFrameRequest()
-                }
-            }
-            return
-        }
+        // One pending request and one retry chain, shared by all decoders/viewers.
+        guard keyframeWantedSince == nil else { return }
+        keyframeWantedSince = .now()
+        keyframeAttempts = 0
+        keyframeReason = reason
         sendKeyFrameRequest()
     }
     private func sendKeyFrameRequest() {
-        guard keyframeWantedSince != nil else { return }
-        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else { return }
+        guard let requestedAt = keyframeWantedSince else { return }
+        let now = DispatchTime.now()
+        if let last = keyframeLastSent, now < last + .milliseconds(250) {
+            scheduleKeyFrameRequest(requestedAt: requestedAt, for: last + .milliseconds(250))
+            return
+        }
         keyframeAttempts += 1
-        keyframeLastSent = .now()
-        guard media.requestKeyFrame() else { return }
-        if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
+        if let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media,
+           media.requestKeyFrame() {
+            if keyframeLastSent.map({ $0 < requestedAt }) != false {
+                log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)]))
+            }
+            keyframeLastSent = now
+        }
         guard keyframeAttempts < 8 else {
             log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
             keyframeWantedSince = nil; return
         }
-        let run = generation, requestedAt = keyframeWantedSince
-        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+        scheduleKeyFrameRequest(requestedAt: requestedAt, for: now + 1)
+    }
+    private func scheduleKeyFrameRequest(requestedAt: DispatchTime, for deadline: DispatchTime) {
+        let run = generation
+        queue.asyncAfter(deadline: deadline) { [weak self] in
             guard let self, self.generation == run, self.keyframeWantedSince == requestedAt else { return }
             self.sendKeyFrameRequest()
         }

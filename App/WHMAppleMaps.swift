@@ -13,8 +13,9 @@ final class WHMAppleMaps {
         self.log = log
     }
 
-    func makeSession(showCandidates: @escaping (TailingNavigationSession.CandidatePage?) -> Void) -> TailingNavigationSession {
-        TailingNavigationSession(search: search, openMap: open, showCandidates: showCandidates)
+    func makeSession(overlay: WHMNavigationOverlay) -> TailingNavigationSession {
+        TailingNavigationSession(search: search, openMap: open, showCandidates: overlay.show,
+                                 showRouteNotice: overlay.showRouteNotice)
     }
 
     // Location state is kept for one projection, including an instrument reconnect.
@@ -23,10 +24,14 @@ final class WHMAppleMaps {
     func endLocation() { location.end() }
 
     private func search(_ query: String, type: TailingNavigation.Reply.Candidate,
-                        reply: @escaping ([Place]?) -> Void) -> (() -> Void) {
+                        reply: @escaping (TailingNavigationSession.SearchResult?) -> Void) -> (() -> Void) {
         location.refresh(requestPermission: true)
         let origin = location.recent
         let nearby = type == .location
+        if nearby, origin == nil {
+            reply(.locationUnavailable(authorized: location.authorized))
+            return {}
+        }
         let extent: CLLocationDistance = nearby ? 30_000 : 100_000
         let region = origin.map { MKCoordinateRegion(center: $0.coordinate, latitudinalMeters: extent, longitudinalMeters: extent) }
         log("Bulk 导航搜索范围 \(region == nil ? "未取得手机定位" : "使用手机位置作为地图搜索中心")")
@@ -38,7 +43,7 @@ final class WHMAppleMaps {
             let places = result.map(Self.coordinates)
             log("Bulk 导航坐标搜索 \(places?.count ?? 0) 项，错误 \(Self.errorCode(error))")
             let noMatches = (error as? MKError)?.code == .placemarkNotFound
-            reply(places ?? (noMatches ? [] : nil))
+            reply((places ?? (noMatches ? [] : nil)).map(TailingNavigationSession.SearchResult.places))
         }
         return { search.cancel() }
     }
@@ -62,9 +67,14 @@ final class WHMAppleMaps {
         }
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = place.name
-        let opened = item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
-        log("Bulk 导航地图路线预览 \(foreground ? "前台" : "后台") \(opened ? "已接受" : "未接受")")
-        reply(opened ? .preview : foreground ? nil : .requiresForeground)
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving]) { [log] opened in
+            log("Bulk 导航地图路线预览 \(foreground ? "前台" : "后台") \(opened ? "已接受" : "未接受")")
+            if foreground {
+                reply(opened ? .preview : nil)
+            } else {
+                reply(opened ? .backgroundRequestSubmitted : .requiresForeground)
+            }
+        }
     }
 
     private static func coordinates(_ result: MKLocalSearch.Response) -> [Place] {
@@ -97,10 +107,12 @@ final class WHMAppleMaps {
             manager.pausesLocationUpdatesAutomatically = false
         }
 
+        var authorized: Bool {
+            manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+        }
+
         var recent: CLLocation? {
-            guard projectionActive, updating,
-                  manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
-            else { return nil }
+            guard projectionActive, updating, authorized else { return nil }
             return [latest, manager.location].compactMap { $0 }.first(where: Self.isRecent)
         }
 
@@ -165,12 +177,19 @@ final class WHMNavigationOverlay: @unchecked Sendable {
     private let lock = NSLock()
     private var current: (image: CIImage, expiresAt: TimeInterval)?
     private var page: TailingNavigationSession.CandidatePage?
+    private var routeNotice: TailingNavigationSession.RouteNotice?
     private var nightMode: Bool
 
     init(nightMode: Bool) { self.nightMode = nightMode }
 
     func show(_ page: TailingNavigationSession.CandidatePage?) {
         self.page = page
+        if page != nil { routeNotice = nil }
+        updateImage()
+    }
+
+    func showRouteNotice(_ notice: TailingNavigationSession.RouteNotice?) {
+        routeNotice = notice
         updateImage()
     }
 
@@ -183,8 +202,26 @@ final class WHMNavigationOverlay: @unchecked Sendable {
     private func updateImage() {
         let rendered = page.flatMap { page in
             Self.render(page, nightMode: nightMode).map { (image: CIImage(cgImage: $0), expiresAt: page.expiresAt) }
+        } ?? routeNotice.flatMap { notice in
+            Self.render(notice, nightMode: nightMode).map { (image: CIImage(cgImage: $0), expiresAt: notice.expiresAt) }
         }
         lock.withLock { current = rendered }
+    }
+
+    private static func render(_ notice: TailingNavigationSession.RouteNotice, nightMode: Bool) -> CGImage? {
+        let bounds = CGRect(x: 0, y: 0, width: 460, height: 70)
+        let panel = UIColor(white: nightMode ? 0.11 : 0.94, alpha: 0.98)
+        let text = UIColor(white: nightMode ? 0.98 : 0.09, alpha: 1)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+            panel.setFill()
+            UIBezierPath(roundedRect: bounds, cornerRadius: 18).fill()
+            draw(notice.destination, in: CGRect(x: 16, y: 7, width: 428, height: 27),
+                 size: 23, weight: .semibold, color: text)
+            let detail = notice.submitted ? "若路线未显示，可用 Siri 导航" : "地图未打开，可用 Siri 导航"
+            draw(detail, in: CGRect(x: 16, y: 37, width: 428, height: 24), size: 18, color: text)
+        }.cgImage
     }
 
     func image(at time: TimeInterval) -> CIImage? {
