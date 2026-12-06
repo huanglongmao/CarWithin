@@ -67,7 +67,8 @@ final class WHMAppleMaps {
         }
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = place.name
-        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving]) { [log] opened in
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving],
+                        from: nil) { [log] opened in
             log("Bulk 导航地图路线预览 \(foreground ? "前台" : "后台") \(opened ? "已接受" : "未接受")")
             if foreground {
                 reply(opened ? .preview : nil)
