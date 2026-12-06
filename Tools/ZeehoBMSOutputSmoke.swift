@@ -44,11 +44,14 @@ struct TailingPhoneInfo {
     let package: String; let versionCode: Int; let model: String; let systemVersion: String
     let width: Int; let height: Int; let rotation: Int
 }
+enum WHMTouchInput { enum Update { case contact(CGPoint), release } }
 final class TailingConnection {
+    let connectedWHMPeer: WHMDashboardPeer? = nil
     fileprivate static var capture: Capture!
     private let capture: Capture
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile,
-         phone: TailingPhoneInfo, log: @escaping (String) -> Void) { capture = Self.capture }
+         phone: TailingPhoneInfo, sourceSize: InstrumentFrameSize?, onTouch: ((WHMTouchInput.Update) -> Void)?,
+         expectedPeer: WHMDashboardPeer?, log: @escaping (String) -> Void) { capture = Self.capture }
     func start() throws -> InstrumentFrameSize { capture.size }
     func checkHealth() throws { try capture.health() }
     func waitForH264Request() throws { try capture.health(); Thread.sleep(forTimeInterval: 0.01) }

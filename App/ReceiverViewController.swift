@@ -1845,6 +1845,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
+                recoverWHMOutput: presetAutoStartSwitch.isOn || instrumentAutoStartSwitch.isOn,
                 onWHMConnectionFailure: { [weak self] lastFrame in
                     guard let self, self.localStartupID == startupID else { return }
                     self.handleWHMConnectionFailure(lastFrame: lastFrame)

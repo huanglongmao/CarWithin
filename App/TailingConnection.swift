@@ -53,6 +53,13 @@ struct WHMTouchInput {
 /// 台铃、极核和 WHM 共用的 iOS PXC 投屏会话。
 final class TailingConnection: @unchecked Sendable {
     private let localIP: String
+    private let expectedPeer: WHMDashboardPeer?
+    private var peerPort: UInt16
+    private var verifiedPeer: WHMDashboardPeer?
+    var connectedWHMPeer: WHMDashboardPeer? {
+        condition.lock(); defer { condition.unlock() }
+        return verifiedPeer
+    }
     private var targetIP: String
     private let profile: TailingDisplayProfile
     private let phone: TailingPhoneInfo
@@ -82,8 +89,10 @@ final class TailingConnection: @unchecked Sendable {
     init(localIP: String, targetIP: String, profile: TailingDisplayProfile, phone: TailingPhoneInfo,
          ports: TailingPorts = .ios, identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
          sourceSize: InstrumentFrameSize? = nil, onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
-         log: @escaping (String) -> Void) {
-        self.localIP = localIP; self.targetIP = targetIP; self.profile = profile; self.phone = phone
+         expectedPeer: WHMDashboardPeer? = nil, log: @escaping (String) -> Void) {
+        self.localIP = localIP; self.targetIP = expectedPeer?.address ?? targetIP; self.profile = profile; self.phone = phone
+        self.expectedPeer = expectedPeer
+        self.peerPort = expectedPeer?.port ?? ports.announcement
         self.ports = ports; self.identityProvider = identityProvider; self.log = log
         self.touchSourceSize = sourceSize ?? profile.preferredSize
         self.onTouch = onTouch
@@ -94,15 +103,14 @@ final class TailingConnection: @unchecked Sendable {
         let loaded = try identityProvider()
         condition.lock(); identity = loaded; condition.unlock()
         var discoveredSocket: TailingSocket?
-        var announcementPort = ports.announcement
         if profile.isWHM && targetIP.isEmpty {
             if let endpoint = EasyConnDiscovery.find(expected: nil, requiresPackage: false) {
                 targetIP = endpoint.address
-                announcementPort = endpoint.port
-                log("\(dashboard) EasyConn mDNS: \(targetIP):\(announcementPort)")
+                peerPort = endpoint.port
+                log("\(dashboard) EasyConn mDNS: \(targetIP):\(peerPort)")
             } else if let address = TailingDiscovery.whmHotspotAddress(for: localIP) {
                 targetIP = address
-                log("\(dashboard) 未发现 EasyConn 服务，尝试仪表热点地址 \(targetIP):\(announcementPort)")
+                log("\(dashboard) 未发现 EasyConn 服务，尝试仪表热点地址 \(targetIP):\(peerPort)")
             } else {
                 throw TailingError.protocolFailure(CWL("未发现 {1}，请检查仪表苹果热点或填写仪表 IP", [dashboard]))
             }
@@ -130,7 +138,7 @@ final class TailingConnection: @unchecked Sendable {
         if let discoveredSocket { announcement = discoveredSocket }
         else {
             announcement = try tracked(TailingSocket.create())
-            try announcement.connect(localIP: localIP, remoteIP: targetIP, port: announcementPort)
+            try announcement.connect(localIP: localIP, remoteIP: targetIP, port: peerPort)
         }
         defer { announcement.close() }
         try announcement.write(TailingProtocol.control(0x70000010, payload: TailingProtocol.json([
@@ -345,6 +353,9 @@ final class TailingConnection: @unchecked Sendable {
                       let huid = object["HUID"] as? String, !huid.isEmpty else {
                     throw TailingError.protocolFailure(CWL("仪表设备资料不完整"))
                 }
+                if let expectedPeer, name != expectedPeer.name {
+                    throw TailingError.protocolFailure(CWL("仪表名称与断线前不符，取消本次重连"))
+                }
                 if profile.usesH264 && name == "TL-DASH-V2" {
                     throw TailingError.protocolFailure(CWL("目标报告台铃 TL-DASH-V2，请检查仪表配置"))
                 }
@@ -365,6 +376,9 @@ final class TailingConnection: @unchecked Sendable {
                 ])
                 try replyControl(socket, request, payload: payload)
                 condition.lock()
+                if profile.isWHM {
+                    verifiedPeer = WHMDashboardPeer(address: targetIP, port: peerPort, name: name)
+                }
                 self.huid = huid; signedHUID = signature; condition.broadcast()
                 condition.unlock()
                 log(CWL("仪表报告 HUName={1}，已回应本机 RSA2048 身份", [String(describing: name.debugDescription)]))

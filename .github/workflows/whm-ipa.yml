@@ -26,6 +26,8 @@ jobs:
         run: |
           xcrun swiftc App/InstrumentAutoStart.swift Tools/InstrumentAutoStartSmoke.swift -o "$RUNNER_TEMP/rejoin-test"
           "$RUNNER_TEMP/rejoin-test"
+          xcrun swiftc App/TailingOutputRecovery.swift Tools/WHMOutputRecoverySmoke.swift -o "$RUNNER_TEMP/whm-recovery"
+          "$RUNNER_TEMP/whm-recovery"
       - name: Build unsigned iPhone app
         run: bash Tools/build_unsigned_ipa.sh
       - uses: actions/upload-artifact@v4

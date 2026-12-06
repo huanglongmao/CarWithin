@@ -208,7 +208,10 @@ struct TailingTests {
         try frames()
         try identity()
         try socketCancellation()
-        try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwz150))
+        let nwz = try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwz150))
+        try expect(nwz != nil, "出画后保留 NWZ150 仪表端点")
+        try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwz150), reconnectingTo: nwz)
+        try rejectedInstrument(wrongWHMPeer: true)
         let nwtPanel = InstrumentFrameSize(width: 1024, height: 600)
         try simulatedInstrument(identity: stableIdentity, profile: .whm(.nwt150), reported: nwtPanel, expected: nwtPanel)
         try simulatedInstrument(identity: stableIdentity, idleControlFrames: 11)
@@ -336,21 +339,23 @@ struct TailingTests {
         try expect(group.wait(timeout: .now() + 1) == .success && result.get() != nil, "关闭必须唤醒accept")
     }
 
+    @discardableResult
     private static func simulatedInstrument(identity: TailingIdentity, idleControlFrames: Int = 0,
                                             profile: TailingDisplayProfile = .tailing43,
-                                            reported: InstrumentFrameSize? = nil, expected: InstrumentFrameSize? = nil) throws {
+                                            reported: InstrumentFrameSize? = nil, expected: InstrumentFrameSize? = nil,
+                                            reconnectingTo peer: WHMDashboardPeer? = nil) throws -> WHMDashboardPeer? {
         FileHandle.standardError.write(Data("Testing instrument profile: \(profile)\n".utf8))
         let panel = reported ?? (profile == .zeeho62 ? InstrumentFrameSize(width: 1024, height: 488) : profile.preferredSize)
         let expectedSize = expected ?? profile.preferredSize
-        let announcement = try TailingSocket.listening(localIP: "127.0.0.1", port: 0)
+        let announcement = try TailingSocket.listening(localIP: "127.0.0.1", port: peer?.port ?? 0)
         defer { announcement.close() }
         let reservations = try (0..<3).map { _ in try TailingSocket.listening(localIP: "127.0.0.1", port: 0) }
         let ports = try TailingPorts(control: reservations[0].localPort, auxiliary: reservations[1].localPort,
-                                     video: reservations[2].localPort, announcement: announcement.localPort)
+                                     video: reservations[2].localPort, announcement: peer == nil ? announcement.localPort : 0)
         reservations.forEach { $0.close() }
-        let connection = TailingConnection(localIP: "127.0.0.1", targetIP: "127.0.0.1", profile: profile,
+        let connection = TailingConnection(localIP: "127.0.0.1", targetIP: peer == nil ? "127.0.0.1" : "", profile: profile,
             phone: TailingPhoneInfo(package: "test.ninebot", versionCode: 2, model: "iPhone", systemVersion: "17.0", width: 1320, height: 2868, rotation: 0),
-            ports: ports, identityProvider: { identity }, log: { _ in })
+            ports: ports, identityProvider: { identity }, expectedPeer: peer, log: { _ in })
         defer { connection.close() }
         let result = Box<Error?>(nil)
         let done = DispatchGroup(); done.enter()
@@ -535,6 +540,7 @@ struct TailingTests {
         } else {
             try connection.sendJPEG(jpeg)
         }
+        if let peer { try expect(connection.connectedWHMPeer == peer, "恢复前后仪表与通告端口一致") }
         try expect(sawFrame.wait(timeout: .now() + 2) == .success, "首帧超时")
         try expect(gotHeartbeat.wait(timeout: .now() + 6) == .success, "周期交互超时")
         if let error = result.get() { throw error }
@@ -569,9 +575,10 @@ struct TailingTests {
             let rebound = try TailingSocket.listening(localIP: "127.0.0.1", port: port)
             rebound.close()
         }
+        return connection.connectedWHMPeer
     }
 
-    private static func rejectedInstrument() throws {
+    private static func rejectedInstrument(wrongWHMPeer: Bool = false) throws {
         let server = try TailingSocket.listening(localIP: "127.0.0.1", port: 0)
         defer { server.close() }
         let reservations = try (0..<3).map { _ in try TailingSocket.listening(localIP: "127.0.0.1", port: 0) }
@@ -579,9 +586,10 @@ struct TailingTests {
                                      video: reservations[2].localPort, announcement: server.localPort)
         reservations.forEach { $0.close() }
         let identity = try TailingIdentity.generate()
-        let connection = TailingConnection(localIP: "127.0.0.1", targetIP: "127.0.0.1", profile: .tailing43,
+        let peer = wrongWHMPeer ? WHMDashboardPeer(address: "127.0.0.1", port: ports.announcement, name: "original") : nil
+        let connection = TailingConnection(localIP: "127.0.0.1", targetIP: "127.0.0.1", profile: wrongWHMPeer ? .whm(.nwz150) : .tailing43,
             phone: TailingPhoneInfo(package: "test.carwithin", versionCode: 2, model: "iPhone", systemVersion: "17", width: 1320, height: 2868, rotation: 0),
-            ports: ports, identityProvider: { identity }, log: { _ in })
+            ports: ports, identityProvider: { identity }, expectedPeer: peer, log: { _ in })
         defer { connection.close() }
         let done = DispatchGroup(); done.enter()
         DispatchQueue.global().async {
@@ -600,7 +608,7 @@ struct TailingTests {
             try connection.start()
             throw TestError.failed("不支持型号被接受")
         } catch let error as TailingError {
-            try expect(error.localizedDescription.contains("TL-DASH-V2"), "型号错误必须明确报告，不能等到泛化超时")
+            try expect(error.localizedDescription.contains(wrongWHMPeer ? "名称" : "TL-DASH-V2"), "型号错误必须明确报告，不能等到泛化超时")
         }
         try expect(done.wait(timeout: .now() + 2) == .success, "错误型号测试退出")
     }

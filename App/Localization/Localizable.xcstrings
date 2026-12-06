@@ -6199,6 +6199,57 @@
         }
       }
     },
+    "五本仪表已断开，保留本机 CarPlay，等待原仪表恢复" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dashboard disconnected. Keeping local CarPlay running while waiting for the same dashboard."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "五本仪表已断开，保留本机 CarPlay，等待原仪表恢复"
+          }
+        }
+      }
+    },
+    "五本仪表正在重新握手" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnecting to the Wuyang-Honda dashboard."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "五本仪表正在重新握手"
+          }
+        }
+      }
+    },
+    "仪表名称与断线前不符，取消本次重连" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The dashboard name has changed. Canceling this reconnect attempt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仪表名称与断线前不符，取消本次重连"
+          }
+        }
+      }
+    },
     "五本仪表连接已断开，已结束旧会话" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -64,6 +64,7 @@ final class NativeReceiver {
     var onMotorcycleState: ((String) -> Void)?
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let whmOutput = ZeehoOutput()
+    private var whmRecovery: WHMOutputRecovery?
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
@@ -103,7 +104,7 @@ final class NativeReceiver {
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil, onWHMConnectionFailure: ((TimeInterval?) -> Void)? = nil) {
+               preferredViewer: UUID? = nil, recoverWHMOutput: Bool = false, onWHMConnectionFailure: ((TimeInterval?) -> Void)? = nil) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
@@ -175,17 +176,45 @@ final class NativeReceiver {
                         width: configuration.width, height: configuration.height, rotation: 1)
                     if let whmProfile = profile.whmDisplayProfile {
                         let touchGeneration = self.generation
-                        self.whmOutput.start(localAddress: configuration.address, targetAddress: address,
-                            profile: whmProfile, frameRate: .fps30,
-                            sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
-                            phone: phone, onState: state, onTouch: { [weak self] update in
-                                switch update {
-                                case .contact(let p):
-                                    self?.touches(source: "whm", [TouchPoint(id: 0, x: Double(p.x), y: Double(p.y))], generation: touchGeneration)
-                                case .release:
-                                    self?.touches(source: "whm", [], generation: touchGeneration)
+                        let touch: (WHMTouchInput.Update) -> Void = { [weak self] update in
+                            switch update {
+                            case .contact(let p):
+                                self?.touches(source: "whm", [TouchPoint(id: 0, x: Double(p.x), y: Double(p.y))], generation: touchGeneration)
+                            case .release:
+                                self?.touches(source: "whm", [], generation: touchGeneration)
+                            }
+                        }
+                        let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, firstFrame, failed in
+                            self?.whmOutput.start(localAddress: localIP, targetAddress: address,
+                                profile: whmProfile, frameRate: .fps30,
+                                sourceSize: InstrumentFrameSize(width: configuration.width, height: configuration.height),
+                                phone: phone, onState: state, onTouch: touch, expectedPeer: peer,
+                                onFirstFrame: firstFrame, onConnectionFailure: failed, onLog: log, requestKeyframe: keyframe)
+                            if peer != nil {
+                                // The source can send SPS/PPS just once, before the first projection.
+                                if let headers = self?.sessions.values.compactMap({ $0.media?.h264ParameterSets }).first {
+                                    self?.whmOutput.append(headers, codec: .h264, keyframe: false)
                                 }
-                            }, onConnectionFailure: onWHMConnectionFailure, onLog: log, requestKeyframe: keyframe)
+                                log(CWL("五本仪表正在重新握手"))
+                                keyframe()
+                            }
+                        }
+                        if recoverWHMOutput {
+                            let recovery = WHMOutputRecovery(queue: self.queue,
+                                currentAddress: ReceiverConfiguration.wifiIPv4Address,
+                                startOutput: startOutput, stopOutput: { [weak self] in self?.whmOutput.stop() },
+                                onWaiting: {
+                                    let message = CWL("五本仪表已断开，保留本机 CarPlay，等待原仪表恢复")
+                                    log(message)
+                                    DispatchQueue.main.async { state(message) }
+                                }, onFailure: { lastFrame in
+                                    DispatchQueue.main.async { onWHMConnectionFailure?(lastFrame) }
+                                })
+                            self.whmRecovery = recovery
+                            recovery.start(localAddress: configuration.address)
+                        } else {
+                            startOutput(configuration.address, nil, { _ in }, { onWHMConnectionFailure?($0) })
+                        }
                     } else {
                         let generation = self.generation
                         let onGiveUp: (() -> Void)? = profile == .ns150la ? { [weak self] in
@@ -435,6 +464,8 @@ final class NativeReceiver {
         zeeho62.stop()
         ninebot.stop()
         motorcycle.stop()
+        whmRecovery?.stop()
+        whmRecovery = nil
         whmOutput.stop()
         motorcyclePXC.stop()
         cfmoto5.stop()

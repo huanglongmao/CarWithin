@@ -8,6 +8,8 @@ public final class ScreenStream {
     private var buffer = Data()
     private var counter: UInt64 = 0
     private var failed = false
+    /// Last Annex-B configuration record for a decoder joining this running stream.
+    public private(set) var decoderParameterSets: Data?
     /// Codec announced by the most recent configuration record. H.264 until one arrives.
     public private(set) var codec: VideoCodec = .h264
     public init(secret: SymmetricKey, connectionID: UInt64) {
@@ -44,7 +46,9 @@ public final class ScreenStream {
                         let prefix = body.prefix(24).map { String(format: "%02x", $0) }.joined()
                         throw ProtocolError.malformed(CWL("{1}（配置记录 {2} 字节：{3}）", [String(describing: error.localizedDescription), String(describing: body.count), String(describing: prefix)]))
                     }
-                    self.codec = parsed.0; result.append(parsed.1)
+                    self.codec = parsed.0
+                    decoderParameterSets = parsed.1
+                    result.append(parsed.1)
                 default: break // Timing/extension records have no picture data.
                 }
             }

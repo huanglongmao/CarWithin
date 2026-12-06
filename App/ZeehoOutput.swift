@@ -23,6 +23,7 @@ final class ZeehoOutput {
                videoMode: ZeehoVideoMode = .transcode, sourceSize: InstrumentFrameSize? = nil,
                phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
                onTouch: ((WHMTouchInput.Update) -> Void)? = nil,
+               expectedPeer: WHMDashboardPeer? = nil, onFirstFrame: ((WHMDashboardPeer) -> Void)? = nil,
                onConnectionFailure: ((TimeInterval?) -> Void)? = nil,
                onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
         stop()
@@ -38,7 +39,7 @@ final class ZeehoOutput {
                            sourceSize: sourceSize ?? profile.preferredSize, bitrate: bitrate,
                            prioritizeQuality: profile.prioritizesEncodingQuality,
                            profileLevel: level, encodeProfileName: encodeProfile.title, phone: phone,
-                           onState: onState, onTouch: onTouch, onLog: onLog, requestKeyframe: requestKeyframe)
+                           expectedPeer: expectedPeer, onFirstFrame: onFirstFrame, onState: onState, onTouch: onTouch, onLog: onLog, requestKeyframe: requestKeyframe)
         session = next
         let overlay = bmsImage, configuration = bmsConfiguration
         queue.async {
@@ -73,6 +74,7 @@ final class ZeehoOutput {
         private var decodeError: Error?
         private var encoded: Result<H264EncodedFrame, Error>?
 
+        private let onFirstFrame: ((WHMDashboardPeer) -> Void)?
         private let connection: TailingConnection
         private let frameRate: ZeehoFrameRate
         private let sourceSize: InstrumentFrameSize
@@ -115,8 +117,8 @@ final class ZeehoOutput {
              frameRate: ZeehoFrameRate,
              videoMode: ZeehoVideoMode, sourceSize: InstrumentFrameSize, bitrate: Int,
              prioritizeQuality: Bool, profileLevel: CFString, encodeProfileName: String,
-             phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
-             onTouch: ((WHMTouchInput.Update) -> Void)?, onLog: @escaping (String) -> Void,
+             phone: TailingPhoneInfo, expectedPeer: WHMDashboardPeer?, onFirstFrame: ((WHMDashboardPeer) -> Void)?,
+             onState: @escaping (String) -> Void, onTouch: ((WHMTouchInput.Update) -> Void)?, onLog: @escaping (String) -> Void,
              requestKeyframe: @escaping () -> Void) {
             self.queue = queue
             self.dashboard = profile.dashboardName
@@ -127,8 +129,9 @@ final class ZeehoOutput {
             self.profileLevel = profileLevel
             self.encodeProfileName = encodeProfileName
             self.usesRelay = profile == .zeehoSEPlus && videoMode.effective(for: frameRate) == .relay
+            self.onFirstFrame = onFirstFrame
             self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
-                profile: profile, phone: phone, sourceSize: sourceSize, onTouch: onTouch, log: onLog)
+                profile: profile, phone: phone, sourceSize: sourceSize, onTouch: onTouch, expectedPeer: expectedPeer, log: onLog)
             self.onState = onState
             self.onLog = onLog
             self.requestKeyframe = requestKeyframe
@@ -440,6 +443,7 @@ final class ZeehoOutput {
             lastDeliveredAt = now
             if !sentPicture {
                 sentPicture = true
+                if let onFirstFrame, let peer = connection.connectedWHMPeer { onFirstFrame(peer) }
                 if isRelaying {
                     onLog("\(dashboard)首帧已发送 · \(size) · H.264 直传 · 源目标 \(frameRate.rawValue) FPS · 码率由 CarPlay 决定")
                 } else {

@@ -22,6 +22,7 @@ final class ScreenStreamTests: XCTestCase {
         var output: [Data] = []
         for offset in stride(from: 0, to: wire.count, by: 13) { output += try receiver.append(Data(wire.dropFirst(offset).prefix(13))) }
         XCTAssertEqual(output, [Data([0,0,0,1,0x67,1,0,0,0,1,0x68,2]), Data([0,0,0,1,0x65,0x88,0x99])])
+        XCTAssertEqual(receiver.decoderParameterSets, output.first)
         var corrupt = head + box.ciphertext + box.tag; corrupt[128] ^= 1
         XCTAssertThrowsError(try receiver.append(corrupt))
         XCTAssertThrowsError(try receiver.append(Data()))

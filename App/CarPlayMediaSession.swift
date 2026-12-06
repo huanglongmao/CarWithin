@@ -19,6 +19,7 @@ final class CarPlayMediaSession {
     private var eventCipher: ControlCipher?
     private var eventParser = RTSPParser(allowResponses: true)
     private var screen: ScreenStream?
+    var h264ParameterSets: Data? { screen?.codec == .h264 ? screen?.decoderParameterSets : nil }
     private var cseq = 0
     private var videoPackets = 0
     private var videoBytes = 0
