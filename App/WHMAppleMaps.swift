@@ -126,10 +126,25 @@ final class WHMAppleMaps {
 final class WHMNavigationOverlay: @unchecked Sendable {
     private let lock = NSLock()
     private var current: (image: CIImage, expiresAt: TimeInterval)?
+    private var page: TailingNavigationSession.CandidatePage?
+    private var nightMode: Bool
+
+    init(nightMode: Bool) { self.nightMode = nightMode }
 
     func show(_ page: TailingNavigationSession.CandidatePage?) {
+        self.page = page
+        updateImage()
+    }
+
+    func setNightMode(_ night: Bool) {
+        guard nightMode != night else { return }
+        nightMode = night
+        updateImage()
+    }
+
+    private func updateImage() {
         let rendered = page.flatMap { page in
-            Self.render(page).map { (image: CIImage(cgImage: $0), expiresAt: page.expiresAt) }
+            Self.render(page, nightMode: nightMode).map { (image: CIImage(cgImage: $0), expiresAt: page.expiresAt) }
         }
         lock.withLock { current = rendered }
     }
@@ -144,43 +159,50 @@ final class WHMNavigationOverlay: @unchecked Sendable {
         }
     }
 
-    private static func render(_ page: TailingNavigationSession.CandidatePage) -> CGImage? {
+    private static func render(_ page: TailingNavigationSession.CandidatePage, nightMode: Bool) -> CGImage? {
         guard !page.places.isEmpty else { return nil }
-        let width: CGFloat = 504
-        let rowHeight: CGFloat = 56
-        let bounds = CGRect(x: 0, y: 0, width: width, height: 94 + rowHeight * CGFloat(page.places.count))
+        let width: CGFloat = 460
+        let rowHeight: CGFloat = 64
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 87 + rowHeight * CGFloat(page.places.count))
+        let panelColor = UIColor(white: nightMode ? 0.11 : 0.94, alpha: 0.98)
+        let rowColor = UIColor(white: nightMode ? 0.20 : 1, alpha: 1)
+        let titleColor = UIColor(white: nightMode ? 0.98 : 0.09, alpha: 1)
+        let detailColor = UIColor(white: nightMode ? 0.78 : 0.32, alpha: 1)
+        let badgeColor = nightMode ? UIColor(red: 0.22, green: 0.32, blue: 0.49, alpha: 1)
+            : UIColor(red: 0.85, green: 0.91, blue: 1, alpha: 1)
+        let numberColor = nightMode ? UIColor(red: 0.84, green: 0.91, blue: 1, alpha: 1)
+            : UIColor(red: 0.12, green: 0.30, blue: 0.57, alpha: 1)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
-            UIColor(white: 0.09, alpha: 0.97).setFill()
-            UIBezierPath(roundedRect: bounds, cornerRadius: 18).fill()
-            draw("选择地点", in: CGRect(x: 22, y: 15, width: width - 120, height: 29), size: 23, weight: .semibold)
+            panelColor.setFill()
+            UIBezierPath(roundedRect: bounds, cornerRadius: 22).fill()
+            draw("选择地点", in: CGRect(x: 20, y: 13, width: width - 120, height: 30), size: 24, weight: .semibold, color: titleColor)
             if page.total > 1 {
-                draw("\(page.number) / \(page.total)", in: CGRect(x: width - 113, y: 20, width: 90, height: 23),
-                     size: 17, color: UIColor(white: 0.82, alpha: 1), alignment: .right)
+                draw("\(page.number) / \(page.total)", in: CGRect(x: width - 111, y: 17, width: 90, height: 23),
+                     size: 16, color: detailColor, alignment: .right)
             }
             for (index, place) in page.places.enumerated() {
-                let y = 47 + CGFloat(index) * rowHeight
-                let number = CGRect(x: 22, y: y + 9, width: 32, height: 32)
-                UIColor(red: 0.38, green: 0.66, blue: 1, alpha: 1).setFill()
-                UIBezierPath(roundedRect: number, cornerRadius: 9).fill()
-                draw(String(index + 1), in: number.offsetBy(dx: 0, dy: 4), size: 20, weight: .semibold,
-                     color: .black, alignment: .center)
-                let titleY = place.address == nil ? y + 13 : y
-                draw(place.name, in: CGRect(x: 67, y: titleY, width: width - 89, height: 28), size: 22, weight: .medium)
+                let y = 48 + CGFloat(index) * rowHeight
+                rowColor.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 9, y: y, width: width - 18, height: rowHeight - 5), cornerRadius: 14).fill()
+                let number = CGRect(x: 20, y: y + 13, width: 32, height: 32)
+                badgeColor.setFill()
+                UIBezierPath(roundedRect: number, cornerRadius: 10).fill()
+                draw(String(index + 1), in: number.offsetBy(dx: 0, dy: 4), size: 20, weight: .semibold, color: numberColor, alignment: .center)
+                let titleY = place.address == nil ? y + 16 : y + 7
+                draw(place.name, in: CGRect(x: 64, y: titleY, width: width - 84, height: 28), size: 22, weight: .medium, color: titleColor)
                 if let address = place.address {
-                    draw(address, in: CGRect(x: 67, y: y + 28, width: width - 89, height: 21),
-                         size: 16, color: UIColor(white: 0.85, alpha: 1))
+                    draw(address, in: CGRect(x: 64, y: y + 34, width: width - 84, height: 21), size: 16, color: detailColor)
                 }
             }
-            let prompt = page.total > 1 ? "说出序号选择，也可说「上一页」或「下一页」" : "说出序号选择"
-            draw(prompt, in: CGRect(x: 22, y: bounds.height - 35, width: width - 44, height: 22),
-                 size: 17, color: UIColor(white: 0.85, alpha: 1))
+            let prompt = page.total > 1 ? "说出编号选择，可说上一页或下一页" : "说出编号选择"
+            draw(prompt, in: CGRect(x: 20, y: bounds.height - 28, width: width - 40, height: 21), size: 16, color: detailColor)
         }.cgImage
     }
 
     private static func draw(_ text: String, in rect: CGRect, size: CGFloat, weight: UIFont.Weight = .regular,
-                             color: UIColor = .white, alignment: NSTextAlignment = .left) {
+                             color: UIColor, alignment: NSTextAlignment = .left) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
         paragraph.lineBreakMode = .byTruncatingTail

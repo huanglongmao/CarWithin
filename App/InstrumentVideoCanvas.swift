@@ -49,11 +49,11 @@ final class InstrumentVideoCanvas {
     }
 
     private static func compositeNavigation(_ overlay: CIImage, over canvas: CIImage, in bounds: CGRect) -> CIImage {
-        let scale = min(bounds.width * 0.68 / overlay.extent.width, bounds.height * 0.76 / overlay.extent.height)
+        let scale = min(bounds.width * 0.56 / overlay.extent.width, bounds.height * 0.88 / overlay.extent.height)
         let scaled = overlay.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let positioned = scaled.transformed(by: CGAffineTransform(
-            translationX: bounds.maxX - bounds.width * 0.045 - scaled.extent.maxX,
-            y: bounds.midY - scaled.extent.midY))
+            translationX: bounds.minX + bounds.width * 0.11 - scaled.extent.minX,
+            y: bounds.maxY - bounds.height * 0.035 - scaled.extent.maxY))
         return positioned.composited(over: canvas).cropped(to: bounds)
     }
 

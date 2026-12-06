@@ -65,6 +65,7 @@ final class NativeReceiver {
     private let motorcycle = MotorcycleOutput(name: "motorcycle")
     private let whmOutput = ZeehoOutput()
     private var whmRecovery: WHMOutputRecovery?
+    private weak var whmNavigationOverlay: WHMNavigationOverlay?
     private var lastWHMSourceKeyframe: TimeInterval?
     private var whmAudioInterruptionUntil: TimeInterval?
     private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
@@ -188,7 +189,8 @@ final class NativeReceiver {
                             }
                         }
                         let startOutput: WHMOutputRecovery.StartOutput = { [weak self] localIP, peer, ready, firstFrame, failed in
-                            let overlay = WHMNavigationOverlay()
+                            let overlay = WHMNavigationOverlay(nightMode: self?.nightMode ?? false)
+                            self?.whmNavigationOverlay = overlay
                             let navigation = WHMAppleMaps.makeSession(log: log, showCandidates: overlay.show)
                             self?.whmOutput.start(localAddress: localIP, targetAddress: address,
                                 profile: whmProfile, frameRate: .fps30,
@@ -471,6 +473,9 @@ final class NativeReceiver {
             guard let self, self.nightMode != night else { return }
             self.nightMode = night
             self.sessions.values.forEach { $0.media?.setNightMode(night) }
+            if let overlay = self.whmNavigationOverlay {
+                DispatchQueue.main.async { overlay.setNightMode(night) }
+            }
         }
     }
     /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
