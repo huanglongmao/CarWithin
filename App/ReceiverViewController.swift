@@ -2191,7 +2191,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let probeID = UUID()
         instrumentAutoStartProbeID = probeID
         NEHotspotNetwork.fetchCurrent { [weak self] network in
-            let ssid = network?.ssidData ?? joinedSSID
+            // NEHotspotNetwork.ssidData is unavailable in the iOS 26 SDK; ssid is the
+            // supported API and yields an empty string when the entitlement is absent.
+            let detectedSSID = network?.ssid ?? ""
+            let ssid = detectedSSID.isEmpty ? joinedSSID : Data(detectedSSID.utf8)
             DispatchQueue.main.async {
                 guard let self, self.instrumentAutoStartProbeID == probeID else { return }
                 self.instrumentAutoStartProbeID = nil
