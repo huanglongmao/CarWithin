@@ -7,6 +7,26 @@ struct WHMDashboardPeer: Equatable {
     let name: String
 }
 
+/// Some system decoders stop producing images across lock without returning an error.
+struct WHMDecoderProgress {
+    private var missedPictures = 0
+    private var lastReset = -TimeInterval.infinity
+
+    mutating func needsReset(producedImage: Bool, at now: TimeInterval) -> Bool {
+        if producedImage {
+            missedPictures = 0
+            return false
+        }
+        missedPictures = min(missedPictures + 1, 6)
+        guard missedPictures == 6, now - lastReset >= 1 else { return false }
+        missedPictures = 0
+        lastReset = now
+        return true
+    }
+
+    mutating func resetPictureCount() { missedPictures = 0 }
+}
+
 /// Serializes dashboard and local video source recovery on the receiver queue.
 final class WHMOutputRecovery {
     struct SourceState {

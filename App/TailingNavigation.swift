@@ -301,7 +301,7 @@ final class TailingNavigationSession {
                 send(.init(request, .ok, "已请求地图开始导航"))
             case .preview:
                 self.clearCandidates()
-                send(.init(request, .ok, "已打开路线，请在地图中开始导航"))
+                send(.init(request, .ok, "已请求显示路线，请在地图中开始导航"))
             case .requiresForeground:
                 send(self.candidateReply(request, status: .unavailable, text: "请回到手机投屏应用后再试"))
             case nil:

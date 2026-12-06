@@ -102,6 +102,9 @@ final class ZeehoOutput {
         private var encoder: H264Encoder?
         private var parameters = VideoParameterSets(codec: .h264)
         private var waitingForIDR = true
+        private var decoderProgress = WHMDecoderProgress()
+        private var lastDecodeFailure = -Double.infinity
+        private var lastEncodeFailure = -Double.infinity
         private var latest: CVPixelBuffer?
         private let canvas = InstrumentVideoCanvas()
         private let navigationOverlay: WHMNavigationOverlay?
@@ -369,7 +372,7 @@ final class ZeehoOutput {
                 if waitingForIDR {
                     // Throttle rebuilds while VideoToolbox is unavailable during a lock transition.
                     guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
-                    guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
+                    guard ProcessInfo.processInfo.systemUptime - lastDecodeFailure >= 0.5 else {
                         requestKeyframe()
                         return
                     }
@@ -394,14 +397,26 @@ final class ZeehoOutput {
                 }
                 if let error { throw error }
                 if let image { latest = image; fresh = true }
+                if reportsWHMFreshness, picture.contains(where: { [1, 5].contains(Int(VideoCodec.h264.nalType($0) ?? 0)) }),
+                   decoderProgress.needsReset(producedImage: image != nil, at: ProcessInfo.processInfo.systemUptime) {
+                    resetDecoder()
+                    onLog("\(dashboard) H.264 持续收到画面数据但没有解码输出，重建解码器")
+                    requestKeyframe()
+                }
             } catch {
-                decoder?.invalidate()
-                decoder = nil
-                lock.withLock { decoded = nil; decodeError = nil }
-                waitingForIDR = true
+                resetDecoder()
+                lastDecodeFailure = ProcessInfo.processInfo.systemUptime
                 logCodecFailure(CWL("解码"), error)
                 requestKeyframe()
             }
+        }
+
+        private func resetDecoder() {
+            decoder?.invalidate()
+            decoder = nil
+            lock.withLock { decoded = nil; decodeError = nil }
+            waitingForIDR = true
+            decoderProgress.resetPictureCount()
         }
 
         private func encode(_ image: CVPixelBuffer, size: InstrumentFrameSize, at now: Double,
@@ -414,7 +429,7 @@ final class ZeehoOutput {
                     onLog("\(dashboard)源画面 \(source) → 输出 \(size)\(source == size ? "（一比一）" : "（\(source) 已缩放）")")
                 }
                 if encoder == nil {
-                    guard now - lastCodecFailure >= 0.5 else { return nil }
+                    guard now - lastEncodeFailure >= 0.5 else { return nil }
                     encoder = try H264Encoder(width: size.width, height: size.height,
                                               fps: frameRate.rawValue, bitrate: bitrate,
                                               prioritizeQuality: prioritizeQuality,
@@ -443,9 +458,16 @@ final class ZeehoOutput {
                 encoder?.invalidate()
                 encoder = nil
                 lastKeyframe = -.infinity
+                lastEncodeFailure = now
                 lock.withLock { encoded = nil }
                 logCodecFailure(CWL("编码"), error)
-                if reportsWHMFreshness { requestKeyframe() }
+                if reportsWHMFreshness {
+                    if let encoderError = error as? H264EncoderError,
+                       case .encode(let status) = encoderError, status == kVTInvalidSessionErr {
+                        resetDecoder()
+                    }
+                    requestKeyframe()
+                }
                 return nil
             }
         }

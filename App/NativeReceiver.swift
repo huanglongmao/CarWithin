@@ -508,9 +508,19 @@ final class NativeReceiver {
     }
     private func requestKeyFrameOnQueue(reason: String) {
         let now = DispatchTime.now()
-        if keyframeWantedSince == nil { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
+        let firstRequest = keyframeWantedSince == nil
+        if firstRequest { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
         // 250 ms throttle: several viewers recovering together share one request.
-        if let last = keyframeLastSent, now.uptimeNanoseconds - last.uptimeNanoseconds < 250_000_000 { return }
+        if let last = keyframeLastSent, now < last + .milliseconds(250) {
+            if firstRequest {
+                let run = generation
+                queue.asyncAfter(deadline: last + .milliseconds(250)) { [weak self] in
+                    guard let self, self.generation == run, self.keyframeWantedSince == now, self.keyframeAttempts == 0 else { return }
+                    self.sendKeyFrameRequest()
+                }
+            }
+            return
+        }
         sendKeyFrameRequest()
     }
     private func sendKeyFrameRequest() {

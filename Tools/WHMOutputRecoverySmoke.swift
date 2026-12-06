@@ -142,10 +142,24 @@ struct WHMOutputRecoverySmoke {
         print("PASS: a short audio interruption tolerates paused feedback with live channels, and real loss still recovers")
     }
 
+    static func testSilentDecoderRecovery() {
+        var progress = WHMDecoderProgress()
+        for _ in 0..<5 { precondition(!progress.needsReset(producedImage: false, at: 100)) }
+        precondition(!progress.needsReset(producedImage: true, at: 100))
+        for _ in 0..<5 { precondition(!progress.needsReset(producedImage: false, at: 101)) }
+        precondition(progress.needsReset(producedImage: false, at: 101))
+        for _ in 0..<10 { precondition(!progress.needsReset(producedImage: false, at: 101.5)) }
+        precondition(progress.needsReset(producedImage: false, at: 102))
+        progress.resetPictureCount()
+        precondition(!progress.needsReset(producedImage: false, at: 103))
+        print("PASS: detect six consecutive pictures with no decoded image, rate-limit rebuilds, and clear the count after a successful decode")
+    }
+
     static func main() {
         testLostSource()
         testQuickWiFiRejoin()
         testAudioInterruptionGrace()
+        testSilentDecoderRecovery()
         let f = Fixture()
         f.start()
         f.queue.sync { f.firstFrame!(f.peer); f.failed!(100) }

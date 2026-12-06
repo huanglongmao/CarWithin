@@ -86,7 +86,7 @@ enum WHMNavigationSmoke {
         precondition(f.replies.last?.id == "slow-search" && f.replies.last?.next == .selection && f.opened.count == 2)
         f.openResult = .preview
         f.request("NAVI_DESTINATION_SELECT", "choose-late-place", [["index": 1]])
-        precondition(f.opened.last == latePlaces[0] && f.replies.last?.tts == "已打开路线，请在地图中开始导航")
+        precondition(f.opened.last == latePlaces[0] && f.replies.last?.tts == "已请求显示路线，请在地图中开始导航")
 
         f.request("NAVI_START", "slow-failed", [["destination": "超时地点"]])
         let afterTimeout = f.searchResult
