@@ -29,8 +29,8 @@ enum WHMAppleMaps {
                     let coordinate = CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude)
                     let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
                     item.name = place.name
-                    item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving],
-                                    completionHandler: callback)
+                    let opened = item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
+                    callback(opened)
                 }
                 return
             }
